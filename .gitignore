@@ -1,0 +1,51 @@
+# Python runtime
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Environments and secrets
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+
+# IDE and notebook runtime state
+.vscode/
+.idea/
+.ipynb_checkpoints/
+
+# Local datasets and generated pipeline outputs
+data/
+
+# Feast-generated state and checkout-specific release binding
+feature_repo/data/
+feature_repo/release_config.json
+
+# Local service state
+*.db
+*.sqlite
+*.sqlite3
+mlruns/
+mlartifacts/
+bentoml/
+*.log
+
+# DVC cache
+.dvc/cache/
+
+# Local and inherited execution evidence
+evidence/local/
+evidence/prior_validation/
+
+# Generated only for tagged release bundles
+REPOSITORY_MANIFEST.txt
+SHA256SUMS.txt

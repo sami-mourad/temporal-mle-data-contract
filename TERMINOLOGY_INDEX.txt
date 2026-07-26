@@ -1,0 +1,145 @@
+TEMPORAL MLE ENCYCLOPEDIC TERMINOLOGY INDEX — VERSION 3
+=======================================================
+
+This index is a compact companion to docs/SYSTEM_ENCYCLOPEDIA.md.
+
+CLOCKS
+------
+transaction_timestamp
+    Event time of one transaction.
+
+event_anchor_timestamp
+    Maximum transaction timestamp in a complete segment. Static and terminal
+    trajectory features are anchored here.
+
+evaluation_timestamp / state_timestamp
+    Time at which a feature vector is evaluated. It may move through a segment
+    during replay but never uses future events.
+
+alert_raised_timestamp
+    Source alert-generation time. Separate from event anchor and label maturity.
+
+label_available_timestamp
+    Time the final target becomes legal/operational input to supervised learning.
+
+TEMPORAL STRUCTURES
+-------------------
+transaction segment
+    Ordered event sequence represented by one reference entity such as AlertID.
+
+anchor-relative base interval
+    (T-(k+1)Δ, T-kΔ], where T is event anchor and k is an integer bin index.
+
+detection endpoint lattice
+    Complete regular set of feature-evaluation times in one anchor-relative
+    detection horizon.
+
+metric window
+    Trailing duration summarized at every endpoint. Independent of endpoint
+    cadence.
+
+historical reference window
+    Named eligible pre-detection region from which equal-width historical states
+    are drawn.
+
+FEATURE TERMS
+-------------
+literal state
+    Equal-weight trailing-window measurement.
+
+decayed state
+    Trailing-window measurement with exponential recency half-life.
+
+effective sample size
+    Equivalent equal-weight support implied by concentrated decay weights.
+
+calendar periodicity coordinate
+    Independent cyclic timestamp coordinate: subhour, hour, weekday, ordinal
+    week of month, week of year, or month.
+
+component authority
+    Normalized importance of one calendar coordinate family.
+
+periodicity bandwidth
+    Gaussian smoothness inside one calendar coordinate; not a recency half-life.
+
+historical weighted support mass
+    Total observation weight contributing to one historical reference metric.
+
+reference availability
+    Whether any material historical support exists.
+
+reference degeneracy
+    Whether the historical distribution has materially zero dispersion.
+
+standardized deviation
+    Current minus historical mean, divided by a nondegenerate historical std.
+
+meta-volatility
+    Standardized deviation of a current dispersion statistic against its
+    historical dispersion distribution.
+
+calculation trace
+    Bounded executable path exposing every intermediate table needed to
+    reconstruct a final output. Preferred replacement for “circuit.”
+
+feature-flow audit
+    Calculation trace using realistic selected histories and separately saved
+    human-visible evidence rows.
+
+DATA/SUPERVISION TERMS
+----------------------
+pending supervision
+    Target not yet available. Never synonymous with Dismissed.
+
+observed supervision
+    Label event has matured and can join the original feature snapshot.
+
+matured training example
+    Prediction-time feature evidence joined to a label available by the training
+    cutoff.
+
+transaction-segment crystallization
+    Durable reduction of raw events into authoritative segment identity, event
+    boundaries, support statistics, source alert metadata, and supervision links.
+
+STORAGE TERMS
+-------------
+PostgreSQL historical authority
+    Durable source for reproducible events, features, predictions, labels,
+    manifests, watermarks, and training evidence.
+
+Redis operational state
+    Bounded recent events and latest state for low-latency serving/replay.
+
+Feast publication boundary
+    Registry, point-in-time retrieval, and online materialization of approved
+    feature rows after computation and validation.
+
+DVC quarterly release
+    Versioned immutable/reproducible banking data and evidence package, excluding
+    live caches.
+
+VALIDATION TERMS
+----------------
+record contract
+    Pydantic validation for bounded payloads and configuration.
+
+batch contract
+    Polars relational/numerical/temporal validation over large tables.
+
+persisted-asset checkpoint
+    Great Expectations evidence for a durable Parquet/SQL asset.
+
+property/integrity contract
+    A relationship that must hold across inputs: mass conservation, cardinality,
+    range, order, monotonicity, or numerical reconstruction.
+
+feature schema version
+    Immutable vocabulary and semantics of a published feature table.
+
+EXTENSION TEMPLATE
+------------------
+Every addition states: input grain; output grain; clock; authority; information
+allowed; exact/approximate/null semantics; invariants; validation boundary;
+persistence boundary; schema impact; and calculation trace.

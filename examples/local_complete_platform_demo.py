@@ -1,0 +1,308 @@
+"""One local Feast → MLflow → BentoML → Evidently release journey.
+
+This is the bridge from the temporal/data-contract authority into the lifelong
+platform scaffold.  It intentionally remains local and bounded: the purpose is
+to prove contract compatibility and preserve evidence, not to replace the
+lifelong repository's orchestration, Docker, HTTP, or cloud layers.
+
+Input
+-----
+An approved final feature snapshot table produced by
+``synthaml_end_to_end_feature_pipeline.py``.  The table must contain one row per
+``AlertID × evaluation_timestamp`` and a canonical ``final_outcome`` label.
+
+Output
+------
+* Feast point-in-time and online parity evidence;
+* a local MLflow experiment and registered model;
+* an immutable release manifest;
+* a BentoML model-store import and prediction-event table; and
+* Evidently feature-drift and matured-label performance reports.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from datetime import timedelta
+from pathlib import Path
+from typing import Sequence
+
+import numpy as np
+import pandas as pd
+import polars as pl
+
+from examples.feast_offline_online_parity import run_parity_demo
+from temporal_mle.platform_integration import (
+    BentoModelReleaseAdapter,
+    DelayedSupervisionMonitoringBuilder,
+    MLflowLocalRegistryTrainer,
+)
+
+
+NON_FEATURE_COLUMNS = {
+    "AlertID",
+    "evaluation_timestamp",
+    "event_anchor_timestamp",
+    "alert_raised_timestamp",
+    "label_available_timestamp",
+    "final_outcome",
+    "label_value",
+    "target",
+    "sample_id",
+    "feature_schema_version",
+    "created_timestamp",
+}
+
+
+def select_demo_features(
+    table: pd.DataFrame,
+    *,
+    requested: Sequence[str] = (),
+    maximum_feature_count: int = 12,
+) -> tuple[str, ...]:
+    """Select a bounded, finite, non-constant numeric feature surface."""
+    if requested:
+        missing = set(requested) - set(table.columns)
+        if missing:
+            raise ValueError(f"requested model features are missing: {sorted(missing)}")
+        candidates = list(requested)
+    else:
+        preferred_tokens = (
+            "transaction_count",
+            "absolute_transaction_amount_flow",
+            "transaction_amount_mean",
+            "interarrival_time_mean",
+            "trajectory_last",
+            "trajectory_mean_absolute_value",
+            "trajectory_linear_slope",
+            "standardized_deviation",
+            "sample_entropy",
+            "lomb_scargle_peak_power",
+        )
+        candidates = [
+            column
+            for column in table.columns
+            if column not in NON_FEATURE_COLUMNS
+            and (
+                pd.api.types.is_numeric_dtype(table[column])
+                or pd.api.types.is_bool_dtype(table[column])
+            )
+        ]
+        candidates.sort(
+            key=lambda name: (
+                next(
+                    (
+                        index
+                        for index, token in enumerate(preferred_tokens)
+                        if token in name
+                    ),
+                    len(preferred_tokens),
+                ),
+                name,
+            )
+        )
+
+    accepted: list[str] = []
+    for column in candidates:
+        series = table[column]
+        if series.isna().any():
+            continue
+        numeric = series.astype(float)
+        if not np.isfinite(numeric.to_numpy()).all():
+            continue
+        if numeric.nunique(dropna=True) <= 1:
+            continue
+        accepted.append(column)
+        if len(accepted) >= int(maximum_feature_count):
+            break
+    if not accepted:
+        raise ValueError(
+            "no finite, non-null, non-constant numeric model features were available"
+        )
+    return tuple(accepted)
+
+
+def run_complete_demo(
+    *,
+    feature_snapshot_path: Path,
+    output_directory: Path,
+    requested_features: Sequence[str] = (),
+    maximum_feature_count: int = 12,
+) -> dict[str, Path]:
+    output_directory.mkdir(parents=True, exist_ok=True)
+    snapshot = pd.read_parquet(feature_snapshot_path)
+    required = {"AlertID", "evaluation_timestamp", "final_outcome"}
+    missing = required - set(snapshot.columns)
+    if missing:
+        raise ValueError(f"feature snapshot is missing columns: {sorted(missing)}")
+    if snapshot.empty or len(snapshot) < 8:
+        raise ValueError("the complete platform demo requires at least eight feature rows")
+    if snapshot[["AlertID", "evaluation_timestamp"]].duplicated().any():
+        raise ValueError("feature snapshot grain must be unique by AlertID/evaluation_timestamp")
+    snapshot["evaluation_timestamp"] = pd.to_datetime(
+        snapshot["evaluation_timestamp"],
+        utc=True,
+    )
+    if "feature_schema_version" in snapshot:
+        versions = snapshot["feature_schema_version"].dropna().astype(str).unique()
+        if len(versions) != 1:
+            raise ValueError(
+                "feature snapshot must contain exactly one feature_schema_version; "
+                f"observed {sorted(versions.tolist())}"
+            )
+    snapshot["target"] = snapshot["final_outcome"].map(
+        {"Reported": 1, "Dismissed": 0}
+    )
+    if snapshot["target"].isna().any() or snapshot["target"].nunique() < 2:
+        raise ValueError("final_outcome must contain both Reported and Dismissed")
+    if "sample_id" not in snapshot:
+        snapshot["sample_id"] = snapshot.apply(
+            lambda row: f"{row['AlertID']}::{row['evaluation_timestamp'].isoformat()}",
+            axis=1,
+        )
+    feature_columns = select_demo_features(
+        snapshot,
+        requested=requested_features,
+        maximum_feature_count=maximum_feature_count,
+    )
+
+    feast_outputs = run_parity_demo(
+        feature_snapshot_path=feature_snapshot_path,
+        output_directory=output_directory / "01_feast",
+        maximum_feature_count=max(maximum_feature_count, len(feature_columns)),
+    )
+
+    registry_directory = output_directory / "02_registry_and_release"
+    trainer = MLflowLocalRegistryTrainer(
+        tracking_uri=f"sqlite:///{(registry_directory / 'mlflow.db').resolve()}",
+        artifact_root=registry_directory / "mlflow_artifacts",
+        experiment_name="temporal_mle_local_complete_demo",
+        registered_model_name="synthaml_fraud_detector",
+    )
+    training_result = trainer.train_register_release(
+        training_table=snapshot,
+        feature_columns=feature_columns,
+        target_column="target",
+        feature_schema_version=(
+            str(snapshot["feature_schema_version"].iloc[0])
+            if "feature_schema_version" in snapshot
+            else "temporal_feature_schema_v3_1"
+        ),
+        feature_service_name="aml_temporal_detection_service_v3_1",
+        output_directory=registry_directory / "release",
+        promote_to_champion=True,
+        run_tags={"demo": "local_complete_platform"},
+    )
+
+    bento_home = output_directory / "03_bentoml_home"
+    os.environ["BENTOML_HOME"] = str(bento_home)
+    bento = BentoModelReleaseAdapter(model_name="synthaml_fraud_detector")
+    imported = bento.import_release(training_result.release_manifest)
+    serving_model = bento.load_model(imported)
+    model_input = snapshot.loc[:, list(feature_columns)].astype(float)
+    probability = bento.predict_probability(serving_model, model_input)
+    threshold = training_result.release_manifest.decision_threshold
+    prediction_events = snapshot.loc[
+        :,
+        ["sample_id", "AlertID", "evaluation_timestamp", *feature_columns],
+    ].copy()
+    prediction_events["prediction_timestamp"] = pd.Timestamp.now(tz="UTC")
+    prediction_events["fraud_probability"] = probability
+    prediction_events["decision_threshold"] = threshold
+    prediction_events["decision"] = probability >= threshold
+    prediction_events["release_id"] = training_result.release_manifest.release_id
+    prediction_events["model_version"] = training_result.release_manifest.model_version
+    prediction_events["feature_schema_version"] = (
+        training_result.release_manifest.feature_schema_version
+    )
+    prediction_events_path = output_directory / "03_prediction_events.parquet"
+    prediction_events.to_parquet(prediction_events_path, index=False)
+
+    ordered = prediction_events.sort_values("evaluation_timestamp").reset_index(drop=True)
+    split_at = max(1, len(ordered) // 2)
+    reference_predictions = ordered.iloc[:split_at].copy()
+    current_predictions = ordered.iloc[split_at:].copy()
+    cutoff = ordered["evaluation_timestamp"].max() + timedelta(days=30)
+    outcome_by_sample = snapshot.set_index("sample_id")["final_outcome"].to_dict()
+
+    def label_events(predictions: pd.DataFrame, *, pending_tail_fraction: float) -> pd.DataFrame:
+        pending_start = int(len(predictions) * (1.0 - pending_tail_fraction))
+        rows = []
+        for position, sample_id in enumerate(predictions["sample_id"].tolist()):
+            rows.append(
+                {
+                    "sample_id": sample_id,
+                    "label_value": outcome_by_sample[sample_id],
+                    "label_available_timestamp": (
+                        cutoff + timedelta(days=30)
+                        if position >= pending_start
+                        else cutoff - timedelta(days=1)
+                    ),
+                }
+            )
+        return pd.DataFrame(rows)
+
+    reference_population = DelayedSupervisionMonitoringBuilder.prepare_population(
+        predictions=reference_predictions,
+        labels=label_events(reference_predictions, pending_tail_fraction=0.0),
+        monitoring_cutoff=cutoff,
+    )
+    current_population = DelayedSupervisionMonitoringBuilder.prepare_population(
+        predictions=current_predictions,
+        labels=label_events(current_predictions, pending_tail_fraction=0.25),
+        monitoring_cutoff=cutoff,
+    )
+    monitoring_outputs = DelayedSupervisionMonitoringBuilder.run_reports(
+        reference_population=reference_population,
+        current_population=current_population,
+        feature_columns=feature_columns,
+        output_directory=output_directory / "04_monitoring",
+        model_id=(
+            f"{training_result.release_manifest.registered_model_name}:"
+            f"{training_result.release_manifest.model_version}"
+        ),
+        reference_id="first_half_evaluation_time",
+    )
+
+    manifest = {
+        "feature_snapshot": str(feature_snapshot_path.resolve()),
+        "feature_columns": list(feature_columns),
+        "feast_outputs": {name: str(path) for name, path in feast_outputs.items()},
+        "release_manifest": str(training_result.release_manifest_path),
+        "bentoml_model_tag": str(imported.tag),
+        "prediction_events": str(prediction_events_path),
+        "monitoring_outputs": {
+            name: str(path) for name, path in monitoring_outputs.items()
+        },
+    }
+    manifest_path = output_directory / "00_complete_platform_demo_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2))
+    return {
+        "manifest": manifest_path,
+        "release_manifest": training_result.release_manifest_path,
+        "prediction_events": prediction_events_path,
+        **{f"monitoring_{name}": path for name, path in monitoring_outputs.items()},
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--feature-snapshot", type=Path, required=True)
+    parser.add_argument("--output-directory", type=Path, required=True)
+    parser.add_argument("--feature", action="append", default=[])
+    parser.add_argument("--maximum-feature-count", type=int, default=12)
+    args = parser.parse_args()
+    outputs = run_complete_demo(
+        feature_snapshot_path=args.feature_snapshot,
+        output_directory=args.output_directory,
+        requested_features=tuple(args.feature),
+        maximum_feature_count=args.maximum_feature_count,
+    )
+    for name, path in outputs.items():
+        print(f"{name}: {path}")
+
+
+if __name__ == "__main__":
+    main()

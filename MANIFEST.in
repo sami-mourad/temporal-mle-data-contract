@@ -1,0 +1,15 @@
+include README.md
+include CHANGELOG.md
+include LICENSE
+include TERMINOLOGY_INDEX.txt
+
+recursive-include contracts *.json
+recursive-include feature_repo *.py *.yaml *.md *.json
+recursive-include sql *.sql
+
+global-exclude __pycache__
+global-exclude *.py[cod]
+global-exclude .pytest_cache
+global-exclude .ipynb_checkpoints
+global-exclude *.db
+global-exclude *.sqlite*

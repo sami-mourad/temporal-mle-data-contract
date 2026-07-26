@@ -1,0 +1,18 @@
+{
+  "release_id": "demo-v1",
+  "parquet_path": "../data/demo/end_to_end/13_final_feature_snapshot_table.parquet",
+  "parquet_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "feature_schema_version": "temporal_feature_schema_v3_1",
+  "feature_schema": {
+    "transaction_count": "FLOAT64",
+    "absolute_transaction_amount_flow": "FLOAT64",
+    "interarrival_time_mean_seconds": "FLOAT64"
+  },
+  "entity_name": "aml_alert",
+  "join_key": "AlertID",
+  "feature_view_name": "aml_temporal_detection_features_v3_1",
+  "feature_service_name": "aml_temporal_detection_service_v3_1",
+  "event_timestamp_column": "evaluation_timestamp",
+  "created_timestamp_column": null,
+  "ttl_days": 370
+}

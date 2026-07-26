@@ -1,0 +1,13 @@
+# Feature-serving deployment template.
+# Raw replay events use a separate Redis namespace/database managed by
+# RedisRealtimeStateStore; this Feast online store contains materialized feature
+# values only.
+project: temporal_aml_data_contract
+registry: data/registry.db
+provider: local
+offline_store:
+  type: file
+online_store:
+  type: redis
+  connection_string: localhost:6379
+entity_key_serialization_version: 3
