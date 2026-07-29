@@ -1,5 +1,7 @@
 # Temporal MLE Data Contract
 
+[![CI](https://github.com/sami-mourad/temporal-mle-data-contract/actions/workflows/ci.yml/badge.svg)](https://github.com/sami-mourad/temporal-mle-data-contract/actions/workflows/ci.yml)
+
 **A release-oriented temporal feature subsystem for event-anchored transaction data, delayed supervision, point-in-time training, and Feast offline/online publication.**
 
 Version: **3.1.1**
