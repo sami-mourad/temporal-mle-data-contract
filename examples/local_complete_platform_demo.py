@@ -25,21 +25,24 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import Sequence
 
 import numpy as np
 import pandas as pd
-import polars as pl
 
-from examples.feast_offline_online_parity import run_parity_demo
+from examples.feast_offline_online_parity import (
+    FEATURE_SERVICE_NAME,
+    FEATURE_VIEW_NAME,
+    run_parity_demo,
+)
 from temporal_mle.platform_integration import (
     BentoModelReleaseAdapter,
     DelayedSupervisionMonitoringBuilder,
     MLflowLocalRegistryTrainer,
 )
-
 
 NON_FEATURE_COLUMNS = {
     "AlertID",
@@ -131,16 +134,27 @@ def run_complete_demo(
     requested_features: Sequence[str] = (),
     maximum_feature_count: int = 12,
 ) -> dict[str, Path]:
-    output_directory.mkdir(parents=True, exist_ok=True)
+    source = feature_snapshot_path.resolve()
+    output = output_directory.resolve()
+    if output == source.parent or output in source.parents:
+        raise ValueError("output_directory cannot contain the feature snapshot source")
+    if output_directory.exists():
+        shutil.rmtree(output_directory)
+    output_directory.mkdir(parents=True)
+
     snapshot = pd.read_parquet(feature_snapshot_path)
     required = {"AlertID", "evaluation_timestamp", "final_outcome"}
     missing = required - set(snapshot.columns)
     if missing:
         raise ValueError(f"feature snapshot is missing columns: {sorted(missing)}")
     if snapshot.empty or len(snapshot) < 8:
-        raise ValueError("the complete platform demo requires at least eight feature rows")
+        raise ValueError(
+            "the complete platform demo requires at least eight feature rows"
+        )
     if snapshot[["AlertID", "evaluation_timestamp"]].duplicated().any():
-        raise ValueError("feature snapshot grain must be unique by AlertID/evaluation_timestamp")
+        raise ValueError(
+            "feature snapshot grain must be unique by AlertID/evaluation_timestamp"
+        )
     snapshot["evaluation_timestamp"] = pd.to_datetime(
         snapshot["evaluation_timestamp"],
         utc=True,
@@ -152,9 +166,7 @@ def run_complete_demo(
                 "feature snapshot must contain exactly one feature_schema_version; "
                 f"observed {sorted(versions.tolist())}"
             )
-    snapshot["target"] = snapshot["final_outcome"].map(
-        {"Reported": 1, "Dismissed": 0}
-    )
+    snapshot["target"] = snapshot["final_outcome"].map({"Reported": 1, "Dismissed": 0})
     if snapshot["target"].isna().any() or snapshot["target"].nunique() < 2:
         raise ValueError("final_outcome must contain both Reported and Dismissed")
     if "sample_id" not in snapshot:
@@ -171,14 +183,27 @@ def run_complete_demo(
     feast_outputs = run_parity_demo(
         feature_snapshot_path=feature_snapshot_path,
         output_directory=output_directory / "01_feast",
-        maximum_feature_count=max(maximum_feature_count, len(feature_columns)),
+        maximum_feature_count=len(feature_columns),
+        requested_features=feature_columns,
     )
+    published = pd.read_parquet(feast_outputs["feature_snapshot"])
+    published_features = tuple(
+        column
+        for column in published.columns
+        if column not in {"AlertID", "evaluation_timestamp"}
+    )
+
+    if published_features != feature_columns:
+        raise AssertionError(
+            "Feast parity features differ from the MLflow model features: "
+            f"model={feature_columns}, Feast={published_features}"
+        )
 
     registry_directory = output_directory / "02_registry_and_release"
     trainer = MLflowLocalRegistryTrainer(
         tracking_uri=f"sqlite:///{(registry_directory / 'mlflow.db').resolve()}",
         artifact_root=registry_directory / "mlflow_artifacts",
-        experiment_name="temporal_mle_local_complete_demo",
+        experiment_name="temporal_mle_local_reference_release",
         registered_model_name="synthaml_fraud_detector",
     )
     training_result = trainer.train_register_release(
@@ -190,10 +215,44 @@ def run_complete_demo(
             if "feature_schema_version" in snapshot
             else "temporal_feature_schema_v3_1"
         ),
-        feature_service_name="aml_temporal_detection_service_v3_1",
+        feature_service_name=FEATURE_SERVICE_NAME,
         output_directory=registry_directory / "release",
         promote_to_champion=True,
-        run_tags={"demo": "local_complete_platform"},
+        run_tags={
+            "journey": "local_complete_platform",
+            "release_scope": "bounded_local_reference",
+        },
+    )
+    registered_features = tuple(
+        training_result.release_manifest.training_dataset_manifest.feature_columns
+    )
+    if registered_features != feature_columns:
+        raise AssertionError(
+            "MLflow training manifest features differ from the selected model features: "
+            f"selected={feature_columns}, registered={registered_features}"
+        )
+    if published_features != registered_features:
+        raise AssertionError(
+            "Feast parity features differ from the registered MLflow model features: "
+            f"Feast={published_features}, MLflow={registered_features}"
+        )
+
+    feature_contract_path = (
+        output_directory / "01_feast" / "05_model_feature_contract.json"
+    )
+    feature_contract_path.write_text(
+        json.dumps(
+            {
+                "feature_view_name": FEATURE_VIEW_NAME,
+                "feature_service_name": FEATURE_SERVICE_NAME,
+                "feature_count": len(feature_columns),
+                "selected_model_features": list(feature_columns),
+                "feast_published_features": list(published_features),
+                "mlflow_registered_features": list(registered_features),
+                "exact_order_match": True,
+            },
+            indent=2,
+        )
     )
 
     bento_home = output_directory / "03_bentoml_home"
@@ -220,14 +279,18 @@ def run_complete_demo(
     prediction_events_path = output_directory / "03_prediction_events.parquet"
     prediction_events.to_parquet(prediction_events_path, index=False)
 
-    ordered = prediction_events.sort_values("evaluation_timestamp").reset_index(drop=True)
+    ordered = prediction_events.sort_values("evaluation_timestamp").reset_index(
+        drop=True
+    )
     split_at = max(1, len(ordered) // 2)
     reference_predictions = ordered.iloc[:split_at].copy()
     current_predictions = ordered.iloc[split_at:].copy()
     cutoff = ordered["evaluation_timestamp"].max() + timedelta(days=30)
     outcome_by_sample = snapshot.set_index("sample_id")["final_outcome"].to_dict()
 
-    def label_events(predictions: pd.DataFrame, *, pending_tail_fraction: float) -> pd.DataFrame:
+    def label_events(
+        predictions: pd.DataFrame, *, pending_tail_fraction: float
+    ) -> pd.DataFrame:
         pending_start = int(len(predictions) * (1.0 - pending_tail_fraction))
         rows = []
         for position, sample_id in enumerate(predictions["sample_id"].tolist()):
@@ -269,6 +332,9 @@ def run_complete_demo(
     manifest = {
         "feature_snapshot": str(feature_snapshot_path.resolve()),
         "feature_columns": list(feature_columns),
+        "feature_view_name": FEATURE_VIEW_NAME,
+        "feature_service_name": FEATURE_SERVICE_NAME,
+        "feature_contract": str(feature_contract_path),
         "feast_outputs": {name: str(path) for name, path in feast_outputs.items()},
         "release_manifest": str(training_result.release_manifest_path),
         "bentoml_model_tag": str(imported.tag),
@@ -281,6 +347,7 @@ def run_complete_demo(
     manifest_path.write_text(json.dumps(manifest, indent=2))
     return {
         "manifest": manifest_path,
+        "feature_contract": feature_contract_path,
         "release_manifest": training_result.release_manifest_path,
         "prediction_events": prediction_events_path,
         **{f"monitoring_{name}": path for name, path in monitoring_outputs.items()},
