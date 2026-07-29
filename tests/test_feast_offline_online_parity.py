@@ -203,8 +203,7 @@ def test_parity_report_detects_one_changed_online_value(
         name
         for name in corrupted_online
         if name == "transaction_count"
-        or name.endswith(":transaction_count")
-        or name.endswith("__transaction_count")
+        or name.endswith((":transaction_count", "__transaction_count"))
     ]
 
     assert len(transaction_count_matches) == 1, (
