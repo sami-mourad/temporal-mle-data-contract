@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python 3.13 tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: poetry.lock
+
+      - name: Install Poetry
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "poetry==2.3.2"
+
+      - name: Install project and extras
+        run: |
+          poetry config virtualenvs.in-project true
+          poetry sync --all-extras --no-interaction
+
+      - name: Validate package metadata
+        run: poetry check
+
+      - name: Run test suite
+        run: |
+          mkdir -p test-results
+          poetry run pytest tests -vv -rs \
+            --junitxml=test-results/pytest.xml
+
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-results-python-3.13
+          path: test-results/pytest.xml
+          if-no-files-found: error
