@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 from uuid import uuid4
 
-import numpy as np
 import pandas as pd
 
 from .release_contracts import ModelReleaseManifest, TrainingDatasetManifest
@@ -158,7 +158,9 @@ class MLflowLocalRegistryTrainer:
         train = ordered.iloc[:split_at].copy()
         validation = ordered.iloc[split_at:].copy()
         if train.empty or validation.empty:
-            raise ValueError("training and validation partitions must both be non-empty")
+            raise ValueError(
+                "training and validation partitions must both be non-empty"
+            )
         return train, validation
 
     def train_register_release(
@@ -184,7 +186,6 @@ class MLflowLocalRegistryTrainer:
         import mlflow
         import mlflow.sklearn
         from mlflow.models import infer_signature
-        from sklearn.calibration import calibration_curve
         from sklearn.linear_model import LogisticRegression
         from sklearn.metrics import (
             accuracy_score,
@@ -236,14 +237,18 @@ class MLflowLocalRegistryTrainer:
         validation_decision = validation_probability >= float(decision_threshold)
 
         metrics: dict[str, float] = {
-            "validation_accuracy": float(accuracy_score(y_validation, validation_decision)),
+            "validation_accuracy": float(
+                accuracy_score(y_validation, validation_decision)
+            ),
             "validation_precision": float(
                 precision_score(y_validation, validation_decision, zero_division=0)
             ),
             "validation_recall": float(
                 recall_score(y_validation, validation_decision, zero_division=0)
             ),
-            "validation_f1": float(f1_score(y_validation, validation_decision, zero_division=0)),
+            "validation_f1": float(
+                f1_score(y_validation, validation_decision, zero_division=0)
+            ),
             "validation_brier_score": float(
                 brier_score_loss(y_validation, validation_probability)
             ),
@@ -283,9 +288,7 @@ class MLflowLocalRegistryTrainer:
             feature_columns=feature_columns,
             target_column=target_column,
             entity_column=entity_column,
-            evaluation_timestamp_column=(
-                evaluation_timestamp_column or "not_provided"
-            ),
+            evaluation_timestamp_column=(evaluation_timestamp_column or "not_provided"),
             feature_schema_version=feature_schema_version,
             split_policy=(
                 f"time_ordered_tail_{validation_fraction:.3f}"
@@ -314,7 +317,9 @@ class MLflowLocalRegistryTrainer:
                 }
             )
             mlflow.log_metrics(metrics)
-            mlflow.log_text(json.dumps(list(feature_columns), indent=2), "feature_columns.json")
+            mlflow.log_text(
+                json.dumps(list(feature_columns), indent=2), "feature_columns.json"
+            )
             mlflow.log_artifact(str(dataset_manifest_path), artifact_path="manifests")
             signature = infer_signature(x_train, model.predict_proba(x_train))
             mlflow.sklearn.log_model(

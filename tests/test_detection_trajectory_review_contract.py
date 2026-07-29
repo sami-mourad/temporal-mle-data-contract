@@ -83,10 +83,14 @@ def _anchor_event_engine() -> PolarsDetectionTrajectoryFeatureEngine:
 
 def test_fixture_timeline_is_explicit() -> None:
     engine = _hourly_engine()
-    bounds = engine.transactions.select(
-        pl.col("Timestamp").min().alias("minimum"),
-        pl.col("Timestamp").max().alias("maximum"),
-    ).collect().row(0, named=True)
+    bounds = (
+        engine.transactions.select(
+            pl.col("Timestamp").min().alias("minimum"),
+            pl.col("Timestamp").max().alias("maximum"),
+        )
+        .collect()
+        .row(0, named=True)
+    )
     anchor = engine.anchors.select("event_anchor_timestamp").collect().item()
 
     assert bounds["minimum"] == anchor - timedelta(days=28)
@@ -129,10 +133,14 @@ def test_kernel_cardinality_matches_sum_of_squared_periods() -> None:
 )
 def test_kernel_distance_domain(component: str, period: int) -> None:
     engine = _hourly_engine()
-    kernel = engine._periodicity_kernel_map(
-        component_weights=None,
-        component_bandwidths=None,
-    ).collect().filter(pl.col("periodicity_component") == component)
+    kernel = (
+        engine._periodicity_kernel_map(
+            component_weights=None,
+            component_bandwidths=None,
+        )
+        .collect()
+        .filter(pl.col("periodicity_component") == component)
+    )
 
     assert kernel["detection_component_value"].min() == 0
     assert kernel["detection_component_value"].max() == period - 1
@@ -180,9 +188,7 @@ def test_diagnostic_reconstructs_weighted_mean_and_standard_deviation() -> None:
 
     weight_sum = diagnostics["effective_observation_weight"].sum()
     weighted_sum = diagnostics["weighted_metric_contribution"].sum()
-    weighted_square_sum = (
-        diagnostics["weighted_metric_squared_contribution"]
-    ).sum()
+    weighted_square_sum = (diagnostics["weighted_metric_squared_contribution"]).sum()
 
     manual_mean = weighted_sum / weight_sum
     manual_variance = max(0.0, weighted_square_sum / weight_sum - manual_mean**2)
@@ -250,10 +256,7 @@ def test_component_specific_references_are_not_identical() -> None:
                 periodicity_component_weights=weights,
             )
             .filter(pl.col("detection_endpoint_index") == 24)
-            .select(
-                "historical_reference__14d__weighted_mean__"
-                "transaction_amount_mean"
-            )
+            .select("historical_reference__14d__weighted_mean__transaction_amount_mean")
             .collect()
             .item()
         )

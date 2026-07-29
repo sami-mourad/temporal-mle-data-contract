@@ -14,16 +14,16 @@ confirmed.  The reference implementation does not delete source entries.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from hashlib import sha256
-import json
 from uuid import uuid4
 
 import polars as pl
 
 from .contracts import (
-    HistoricalBatchManifestContract,
     FeatureSnapshotContract,
+    HistoricalBatchManifestContract,
     LabelEventContract,
     PredictionEventContract,
     TransactionEventContract,
@@ -198,8 +198,7 @@ class NightlyHistoricalBatchCoordinator:
             started_timestamp=started,
             completed_timestamp=completed,
             source_stream_start_id=(
-                first_id(transaction_entries)
-                or watermark["last_transaction_stream_id"]
+                first_id(transaction_entries) or watermark["last_transaction_stream_id"]
             ),
             source_stream_end_id=transaction_end,
             transaction_stream_start_id=first_id(transaction_entries),

@@ -27,7 +27,9 @@ def test_scientific_periods_are_derived_from_demo_cadence_and_horizon() -> None:
         / "examples"
         / "synthaml_end_to_end_feature_pipeline.py"
     ).read_text()
-    assert 'spectral_minimum_period = f"{int(2 * sequence_interval_seconds)}s"' in source
+    assert (
+        'spectral_minimum_period = f"{int(2 * sequence_interval_seconds)}s"' in source
+    )
     assert "min(3 * 86_400, detection_horizon_seconds)" in source
     assert "spectral_minimum_period=spectral_minimum_period" in source
     assert "spectral_maximum_period=spectral_maximum_period" in source

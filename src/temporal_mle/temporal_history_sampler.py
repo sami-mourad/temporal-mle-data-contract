@@ -28,7 +28,6 @@ from typing import Literal
 
 import polars as pl
 
-
 HistorySamplingStrategy = Literal[
     "coverage_preserving",
     "recent_tail",
@@ -100,14 +99,18 @@ class PolarsTemporalHistorySampler:
         slot = f"{cls._PRIVATE_PREFIX}slot"
         slot_distance = f"{cls._PRIVATE_PREFIX}slot_distance"
 
-        ordered = frame.sort([*groups, timestamp_column]).with_columns(
-            pl.int_range(0, pl.len()).over(groups).alias(row_index),
-            pl.len().over(groups).alias(partition_size),
-        ).with_columns(
-            pl.min_horizontal(
-                pl.col(partition_size),
-                pl.lit(int(quota)),
-            ).alias(target_count)
+        ordered = (
+            frame.sort([*groups, timestamp_column])
+            .with_columns(
+                pl.int_range(0, pl.len()).over(groups).alias(row_index),
+                pl.len().over(groups).alias(partition_size),
+            )
+            .with_columns(
+                pl.min_horizontal(
+                    pl.col(partition_size),
+                    pl.lit(int(quota)),
+                ).alias(target_count)
+            )
         )
         normalized = (
             pl.col(row_index).cast(pl.Float64)
@@ -115,18 +118,13 @@ class PolarsTemporalHistorySampler:
             / (pl.col(partition_size).cast(pl.Float64) - 1.0)
         )
         ordered = ordered.with_columns(
-            pl.when(
-                (pl.col(partition_size) <= 1) | (pl.col(target_count) <= 1)
-            )
+            pl.when((pl.col(partition_size) <= 1) | (pl.col(target_count) <= 1))
             .then(pl.lit(0.0))
             .otherwise(normalized)
             .alias(continuous_slot)
         ).with_columns(
             pl.col(continuous_slot).round(0).cast(pl.Int64).alias(slot),
-            (
-                pl.col(continuous_slot)
-                - pl.col(continuous_slot).round(0)
-            )
+            (pl.col(continuous_slot) - pl.col(continuous_slot).round(0))
             .abs()
             .alias(slot_distance),
         )
@@ -166,12 +164,14 @@ class PolarsTemporalHistorySampler:
             raise ValueError(
                 "minimum_rows_per_entity cannot exceed maximum_rows_per_entity"
             )
-        cls._require_columns(frame, [entity_column, timestamp_column, *identity_columns])
+        cls._require_columns(
+            frame, [entity_column, timestamp_column, *identity_columns]
+        )
         eligible = (
             frame.with_columns(
-                pl.len().over(entity_column).alias(
-                    f"{cls._PRIVATE_PREFIX}available_count"
-                )
+                pl.len()
+                .over(entity_column)
+                .alias(f"{cls._PRIVATE_PREFIX}available_count")
             )
             .filter(
                 pl.col(f"{cls._PRIVATE_PREFIX}available_count")
@@ -193,9 +193,7 @@ class PolarsTemporalHistorySampler:
                     [entity_column, timestamp_column],
                     descending=[False, True],
                 )
-                .with_columns(
-                    pl.int_range(0, pl.len()).over(entity_column).alias(rank)
-                )
+                .with_columns(pl.int_range(0, pl.len()).over(entity_column).alias(rank))
                 .filter(pl.col(rank) < int(maximum_rows_per_entity))
                 .drop(rank)
                 .sort([entity_column, timestamp_column])
@@ -209,9 +207,7 @@ class PolarsTemporalHistorySampler:
                     pl.struct(identity).hash(seed=int(random_seed)).alias(score)
                 )
                 .sort([entity_column, score, timestamp_column])
-                .with_columns(
-                    pl.int_range(0, pl.len()).over(entity_column).alias(rank)
-                )
+                .with_columns(pl.int_range(0, pl.len()).over(entity_column).alias(rank))
                 .filter(pl.col(rank) < int(maximum_rows_per_entity))
                 .drop(score, rank)
                 .sort([entity_column, timestamp_column])
@@ -304,23 +300,21 @@ class PolarsTemporalHistorySampler:
                 pl.col("unmatched_sample_row_count").fill_null(0),
             )
             .with_columns(
-                (
-                    pl.col("sample_row_count") <= pl.col("source_row_count")
-                ).alias("sample_mass_within_source"),
+                (pl.col("sample_row_count") <= pl.col("source_row_count")).alias(
+                    "sample_mass_within_source"
+                ),
                 (
                     pl.col("sample_row_count")
                     == pl.col("sample_unique_timestamp_count")
                 ).alias("sample_timestamps_unique"),
+                (pl.col("unmatched_sample_row_count") == 0).alias(
+                    "sample_is_contained_in_source"
+                ),
                 (
-                    pl.col("unmatched_sample_row_count") == 0
-                ).alias("sample_is_contained_in_source"),
-                (
-                    pl.col("sample_first_timestamp")
-                    == pl.col("source_first_timestamp")
+                    pl.col("sample_first_timestamp") == pl.col("source_first_timestamp")
                 ).alias("first_boundary_preserved"),
                 (
-                    pl.col("sample_last_timestamp")
-                    == pl.col("source_last_timestamp")
+                    pl.col("sample_last_timestamp") == pl.col("source_last_timestamp")
                 ).alias("last_boundary_preserved"),
             )
             .sort(entity_column)

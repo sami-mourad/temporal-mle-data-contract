@@ -28,11 +28,7 @@ def main() -> None:
     )
     release = load_module(
         "temporal_release_models",
-        ROOT
-        / "src"
-        / "temporal_mle"
-        / "platform_integration"
-        / "release_contracts.py",
+        ROOT / "src" / "temporal_mle" / "platform_integration" / "release_contracts.py",
     )
     models = {
         "feature_snapshot_v3_1.schema.json": core.FeatureSnapshotContract,

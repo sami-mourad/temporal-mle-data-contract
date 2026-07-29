@@ -79,7 +79,7 @@ class PolarsTemporalDatasetPreparer:
         alerts_path: str,
         transactions_path: str,
         **kwargs: Any,
-    ) -> "PolarsTemporalDatasetPreparer":
+    ) -> PolarsTemporalDatasetPreparer:
         """Create the corrected contract directly from the SynthAML CSV schema.
 
         SynthAML ``Date`` is mapped to ``alert_raised_timestamp``.  It is not
@@ -168,13 +168,15 @@ class PolarsTemporalDatasetPreparer:
         intentionally omitted because the event anchor is defined as that last
         transaction and the value would therefore be identically zero.
         """
-        ordered = self.normalized_transactions().sort(
-            [self.entity_column, self.transaction_timestamp_column]
-        ).with_columns(
-            pl.col(self.transaction_timestamp_column)
-            .shift(1)
-            .over(self.entity_column)
-            .alias(f"{self._PRIVATE_PREFIX}previous_transaction_timestamp")
+        ordered = (
+            self.normalized_transactions()
+            .sort([self.entity_column, self.transaction_timestamp_column])
+            .with_columns(
+                pl.col(self.transaction_timestamp_column)
+                .shift(1)
+                .over(self.entity_column)
+                .alias(f"{self._PRIVATE_PREFIX}previous_transaction_timestamp")
+            )
         )
         segments = ordered.group_by(self.entity_column).agg(
             pl.col(self.transaction_timestamp_column)
@@ -190,29 +192,26 @@ class PolarsTemporalDatasetPreparer:
             pl.len().alias("transaction_count"),
             pl.col(self.channel_column).n_unique().alias("observed_channel_count"),
         )
-        return (
-            segments.join(
-                self.source_alert_outcomes,
-                on=self.entity_column,
-                how="left",
-                validate="1:1",
+        return segments.join(
+            self.source_alert_outcomes,
+            on=self.entity_column,
+            how="left",
+            validate="1:1",
+        ).with_columns(
+            (
+                pl.col(self.alert_raised_timestamp_column)
+                - pl.col("event_anchor_timestamp")
             )
-            .with_columns(
-                (
-                    pl.col(self.alert_raised_timestamp_column)
-                    - pl.col("event_anchor_timestamp")
-                )
-                .dt.total_seconds()
-                .cast(pl.Int64)
-                .alias("alert_generation_lag_seconds"),
-                (
-                    pl.col("event_anchor_timestamp")
-                    - pl.col("previous_transaction_timestamp_at_event_anchor")
-                )
-                .dt.total_seconds()
-                .cast(pl.Int64)
-                .alias("seconds_since_previous_transaction_at_event_anchor"),
+            .dt.total_seconds()
+            .cast(pl.Int64)
+            .alias("alert_generation_lag_seconds"),
+            (
+                pl.col("event_anchor_timestamp")
+                - pl.col("previous_transaction_timestamp_at_event_anchor")
             )
+            .dt.total_seconds()
+            .cast(pl.Int64)
+            .alias("seconds_since_previous_transaction_at_event_anchor"),
         )
 
     def point_in_time_transactions(
@@ -235,17 +234,14 @@ class PolarsTemporalDatasetPreparer:
                 how="semi",
             )
         self._require_columns(segments, [evaluation_timestamp_column])
-        return (
-            segments.join(
-                self.normalized_transactions(),
-                on=self.entity_column,
-                how="inner",
-                validate="1:m",
-            )
-            .filter(
-                pl.col(self.transaction_timestamp_column)
-                <= pl.col(evaluation_timestamp_column)
-            )
+        return segments.join(
+            self.normalized_transactions(),
+            on=self.entity_column,
+            how="inner",
+            validate="1:m",
+        ).filter(
+            pl.col(self.transaction_timestamp_column)
+            <= pl.col(evaluation_timestamp_column)
         )
 
     def entity_selection_profile(self) -> pl.LazyFrame:
@@ -276,10 +272,7 @@ class PolarsTemporalDatasetPreparer:
                 pl.col(self.channel_column).n_unique().alias("observed_channel_count"),
             )
             .with_columns(
-                (
-                    pl.col("event_anchor_timestamp")
-                    - pl.col("segment_start_timestamp")
-                )
+                (pl.col("event_anchor_timestamp") - pl.col("segment_start_timestamp"))
                 .dt.total_seconds()
                 .cast(pl.Float64)
                 .alias("history_span_seconds"),
@@ -301,27 +294,31 @@ class PolarsTemporalDatasetPreparer:
             f"-{detection_horizon}"
         )
         timestamp = pl.col(self.transaction_timestamp_column)
-        return self.point_in_time_transactions().group_by(self.entity_column).agg(
-            (timestamp <= detection_start)
-            .sum()
-            .cast(pl.UInt32)
-            .alias("pre_detection_transaction_count"),
-            (timestamp > detection_start)
-            .sum()
-            .cast(pl.UInt32)
-            .alias("detection_horizon_transaction_count"),
-            timestamp.filter(timestamp <= detection_start)
-            .min()
-            .alias("pre_detection_first_transaction_timestamp"),
-            timestamp.filter(timestamp <= detection_start)
-            .max()
-            .alias("pre_detection_last_transaction_timestamp"),
-            timestamp.filter(timestamp > detection_start)
-            .min()
-            .alias("detection_horizon_first_transaction_timestamp"),
-            timestamp.filter(timestamp > detection_start)
-            .max()
-            .alias("detection_horizon_last_transaction_timestamp"),
+        return (
+            self.point_in_time_transactions()
+            .group_by(self.entity_column)
+            .agg(
+                (timestamp <= detection_start)
+                .sum()
+                .cast(pl.UInt32)
+                .alias("pre_detection_transaction_count"),
+                (timestamp > detection_start)
+                .sum()
+                .cast(pl.UInt32)
+                .alias("detection_horizon_transaction_count"),
+                timestamp.filter(timestamp <= detection_start)
+                .min()
+                .alias("pre_detection_first_transaction_timestamp"),
+                timestamp.filter(timestamp <= detection_start)
+                .max()
+                .alias("pre_detection_last_transaction_timestamp"),
+                timestamp.filter(timestamp > detection_start)
+                .min()
+                .alias("detection_horizon_first_transaction_timestamp"),
+                timestamp.filter(timestamp > detection_start)
+                .max()
+                .alias("detection_horizon_last_transaction_timestamp"),
+            )
         )
 
     def _central_quantile_filter(
@@ -338,7 +335,9 @@ class PolarsTemporalDatasetPreparer:
         private_bounds: list[str] = []
         for column, (lower_quantile, upper_quantile) in central_quantile_ranges.items():
             if not 0 <= lower_quantile <= upper_quantile <= 1:
-                raise ValueError("quantile ranges must satisfy 0 <= lower <= upper <= 1")
+                raise ValueError(
+                    "quantile ranges must satisfy 0 <= lower <= upper <= 1"
+                )
             lower_name = f"{self._PRIVATE_PREFIX}{column}__lower"
             upper_name = f"{self._PRIVATE_PREFIX}{column}__upper"
             expressions.extend(
@@ -445,11 +444,13 @@ class PolarsTemporalDatasetPreparer:
                     f"{self._PRIVATE_PREFIX}tiebreaker",
                 ],
                 descending=[False, True, True, False],
-            ).with_columns(
+            )
+            .with_columns(
                 pl.int_range(0, pl.len())
                 .over(self.final_outcome_column)
                 .alias(f"{self._PRIVATE_PREFIX}rank")
-            ).filter(
+            )
+            .filter(
                 pl.col(f"{self._PRIVATE_PREFIX}rank")
                 < pl.col(f"{self._PRIVATE_PREFIX}target")
             )
@@ -463,7 +464,11 @@ class PolarsTemporalDatasetPreparer:
         )
         inspection = (
             public.sort(
-                [self.final_outcome_column, "transaction_count", "event_anchor_timestamp"],
+                [
+                    self.final_outcome_column,
+                    "transaction_count",
+                    "event_anchor_timestamp",
+                ],
                 descending=[False, True, True],
             )
             .with_columns(
@@ -481,12 +486,12 @@ class PolarsTemporalDatasetPreparer:
             pl.len().alias("selected_segment_count"),
             pl.col("transaction_count").min().alias("minimum_transaction_count"),
             pl.col("transaction_count").median().alias("median_transaction_count"),
-            pl.col("event_anchor_timestamp").min().alias(
-                "earliest_event_anchor_timestamp"
-            ),
-            pl.col("event_anchor_timestamp").max().alias(
-                "latest_event_anchor_timestamp"
-            ),
+            pl.col("event_anchor_timestamp")
+            .min()
+            .alias("earliest_event_anchor_timestamp"),
+            pl.col("event_anchor_timestamp")
+            .max()
+            .alias("latest_event_anchor_timestamp"),
         ]
         if detection_horizon is not None:
             report_aggregations.extend(
@@ -499,9 +504,7 @@ class PolarsTemporalDatasetPreparer:
                     .alias("minimum_detection_horizon_transaction_count"),
                 ]
             )
-        report = public.group_by(self.final_outcome_column).agg(
-            *report_aggregations
-        )
+        report = public.group_by(self.final_outcome_column).agg(*report_aggregations)
         return {
             "selected_segments": public,
             "inspection_segments": inspection,

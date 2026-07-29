@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -66,9 +66,7 @@ def test_complete_bounded_feature_pipeline(tmp_path: Path) -> None:
         timeout=180,
     )
     snapshot = pl.read_parquet(output / "13_final_feature_snapshot_table.parquet")
-    integrity = pl.read_parquet(
-        output / "14_final_feature_snapshot_integrity.parquet"
-    )
+    integrity = pl.read_parquet(output / "14_final_feature_snapshot_integrity.parquet")
     assert snapshot.height == 4
     assert snapshot.width >= 100
     assert integrity["passes_final_snapshot_integrity"].all()

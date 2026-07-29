@@ -91,9 +91,7 @@ class TemporalDatasetSplitter:
             ]
             if self.label_column in frame.collect_schema().names():
                 expressions.append(
-                    pl.col(self.label_column)
-                    .n_unique()
-                    .alias("label_class_count")
+                    pl.col(self.label_column).n_unique().alias("label_class_count")
                 )
             summaries.append(frame.select(*expressions))
         return pl.concat(summaries, how="vertical_relaxed")

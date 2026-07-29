@@ -33,7 +33,7 @@ class TrainingDatasetManifest(BaseModel):
     content_sha256: str | None = None
 
     @model_validator(mode="after")
-    def validate_feature_count(self) -> "TrainingDatasetManifest":
+    def validate_feature_count(self) -> TrainingDatasetManifest:
         if len(self.feature_columns) != self.feature_count:
             raise ValueError("feature_count must equal the number of feature_columns")
         if len(set(self.feature_columns)) != len(self.feature_columns):
@@ -91,7 +91,7 @@ class PredictionTraceContract(BaseModel):
     feature_values: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def validate_decision(self) -> "PredictionTraceContract":
+    def validate_decision(self) -> PredictionTraceContract:
         expected = self.fraud_probability >= self.decision_threshold
         if self.decision is not expected:
             raise ValueError("decision must equal probability >= decision_threshold")

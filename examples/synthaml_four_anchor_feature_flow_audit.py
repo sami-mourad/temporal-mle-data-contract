@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Any
 
 import polars as pl
 
@@ -67,7 +66,9 @@ def build_audit_sample(
     # Selection tables are tiny and are materialized independently.
     selected_segments = selection["selected_segments"].collect(engine="streaming")
     inspection_segments = selection["inspection_segments"].collect(engine="streaming")
-    selection_report = selection["development_selection_report"].collect(engine="streaming")
+    selection_report = selection["development_selection_report"].collect(
+        engine="streaming"
+    )
     if selected_segments.height != 4:
         raise RuntimeError(
             "the requested four-segment audit population was not available; "
@@ -87,9 +88,7 @@ def build_audit_sample(
         "alert_raised_timestamp",
     ]
     all_selected_history = (
-        preparer.point_in_time_transactions(
-            selected_segments=selected_segments.lazy()
-        )
+        preparer.point_in_time_transactions(selected_segments=selected_segments.lazy())
         .select(history_columns)
         .sort("AlertID", "Timestamp")
         .collect(engine="streaming")
@@ -104,9 +103,7 @@ def build_audit_sample(
     )
     historical_sample = samples["historical_sample"].collect(engine="streaming")
     detection_sample = samples["detection_sample"].collect(engine="streaming")
-    transactions_100 = (
-        samples["combined_sample"].collect(engine="streaming").rechunk()
-    )
+    transactions_100 = samples["combined_sample"].collect(engine="streaming").rechunk()
 
     expected_historical = 4 * historical_rows_per_entity
     expected_detection = 4 * detection_rows_per_entity
@@ -261,8 +258,7 @@ def run_feature_flow(
         bins,
     )
     expected_endpoint_count = int(
-        engine._duration_seconds(detection_horizon)
-        / engine._base_interval_seconds
+        engine._duration_seconds(detection_horizon) / engine._base_interval_seconds
     )
     state_integrity = PolarsTrajectoryFeatureIntegrityAuditor.detection_state_integrity(
         states,
@@ -358,9 +354,7 @@ def run_feature_flow(
             output,
             "12_contextual_detection_features",
         ),
-        "pooled_features": _collect_and_persist(
-            pooled, output, "13_pooled_features"
-        ),
+        "pooled_features": _collect_and_persist(pooled, output, "13_pooled_features"),
     }
     return results
 
@@ -395,7 +389,10 @@ def main() -> None:
         args.alerts,
         args.transactions,
     )
-    print(preparer.transactions.select(pl.len()).collect(), preparer.transactions.group_by('AlertID').agg(pl.len()).max().collect())
+    print(
+        preparer.transactions.select(pl.len()).collect(),
+        preparer.transactions.group_by("AlertID").agg(pl.len()).max().collect(),
+    )
     sample = build_audit_sample(
         preparer,
         minimum_transaction_count=args.minimum_transaction_count,

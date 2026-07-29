@@ -9,9 +9,9 @@ schema.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 from uuid import uuid4
 
 import numpy as np
@@ -86,10 +86,10 @@ class BentoModelReleaseAdapter:
         ordered_columns = manifest.training_dataset_manifest.feature_columns
         missing = set(ordered_columns) - set(feature_values)
         if missing:
-            raise ValueError(f"prediction features are missing columns: {sorted(missing)}")
-        frame = pd.DataFrame(
-            [{name: feature_values[name] for name in ordered_columns}]
-        )
+            raise ValueError(
+                f"prediction features are missing columns: {sorted(missing)}"
+            )
+        frame = pd.DataFrame([{name: feature_values[name] for name in ordered_columns}])
         probability = float(cls.predict_probability(model, frame)[0])
         now = datetime.now(timezone.utc)
         if evaluation_timestamp.tzinfo is None:

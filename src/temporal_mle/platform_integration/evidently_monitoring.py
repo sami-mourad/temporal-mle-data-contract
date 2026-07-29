@@ -9,9 +9,9 @@ whose labels are mature at the monitoring cutoff.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
-from typing import Mapping, Sequence
 
 import pandas as pd
 
@@ -47,7 +47,9 @@ class DelayedSupervisionMonitoringBuilder:
                 f"prediction table is missing columns: {sorted(missing_predictions)}"
             )
         if missing_labels:
-            raise ValueError(f"label table is missing columns: {sorted(missing_labels)}")
+            raise ValueError(
+                f"label table is missing columns: {sorted(missing_labels)}"
+            )
         if predictions[sample_id_column].duplicated().any():
             raise ValueError("prediction sample identifiers must be unique")
         if labels[sample_id_column].duplicated().any():
@@ -75,9 +77,8 @@ class DelayedSupervisionMonitoringBuilder:
             how="left",
             validate="one_to_one",
         )
-        joined["label_is_mature"] = (
-            joined[label_available_timestamp_column].notna()
-            & (joined[label_available_timestamp_column] <= cutoff)
+        joined["label_is_mature"] = joined[label_available_timestamp_column].notna() & (
+            joined[label_available_timestamp_column] <= cutoff
         )
         joined["supervision_state"] = joined["label_is_mature"].map(
             {True: "observed", False: "pending"}
@@ -91,8 +92,6 @@ class DelayedSupervisionMonitoringBuilder:
                 "dismissed": 0,
                 True: 1,
                 False: 0,
-                1: 1,
-                0: 0,
             }
         )
         mapped = joined[label_column].map(mapping)
@@ -102,7 +101,9 @@ class DelayedSupervisionMonitoringBuilder:
                 joined.loc[unknown_mature, label_column].dropna().unique().tolist(),
                 key=str,
             )
-            raise ValueError(f"mature labels cannot be mapped to binary targets: {unknown}")
+            raise ValueError(
+                f"mature labels cannot be mapped to binary targets: {unknown}"
+            )
         joined["target"] = mapped.where(joined["label_is_mature"], pd.NA).astype(
             "Int64"
         )
@@ -125,8 +126,8 @@ class DelayedSupervisionMonitoringBuilder:
 
         mature = population.loc[population["label_is_mature"]].copy()
         result: dict[str, float | int | None] = {
-            "prediction_count": int(len(population)),
-            "matured_prediction_count": int(len(mature)),
+            "prediction_count": len(population),
+            "matured_prediction_count": len(mature),
             "pending_prediction_count": int((~population["label_is_mature"]).sum()),
             "decision_rate": float(population["decision"].astype(float).mean()),
             "mean_fraud_probability": float(population["fraud_probability"].mean()),
@@ -181,7 +182,9 @@ class DelayedSupervisionMonitoringBuilder:
         missing = set(feature_columns) - set(reference_population.columns)
         missing |= set(feature_columns) - set(current_population.columns)
         if missing:
-            raise ValueError(f"monitoring feature columns are missing: {sorted(missing)}")
+            raise ValueError(
+                f"monitoring feature columns are missing: {sorted(missing)}"
+            )
         output = Path(output_directory)
         output.mkdir(parents=True, exist_ok=True)
 
@@ -277,8 +280,8 @@ class DelayedSupervisionMonitoringBuilder:
                 json.dumps(
                     {
                         "status": "insufficient_class_support",
-                        "reference_matured_rows": int(len(reference_mature)),
-                        "current_matured_rows": int(len(current_mature)),
+                        "reference_matured_rows": len(reference_mature),
+                        "current_matured_rows": len(current_mature),
                         "reference_target_classes": int(
                             reference_mature["target"].nunique()
                         ),

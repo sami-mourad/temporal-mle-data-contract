@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import timedelta
-from typing import Mapping
 
 
 class FeastFeatureDefinitions:
@@ -59,7 +59,14 @@ class FeastFeatureDefinitions:
         created_timestamp_column: str | None = None,
         time_to_live: timedelta = timedelta(days=370),
     ) -> dict[str, object]:
-        from feast import Entity, FeatureService, FeatureView, Field, FileSource, ValueType
+        from feast import (
+            Entity,
+            FeatureService,
+            FeatureView,
+            Field,
+            FileSource,
+            ValueType,
+        )
 
         source_arguments = {
             "path": parquet_path,

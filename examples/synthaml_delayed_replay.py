@@ -8,7 +8,6 @@ URLs without changing the data-layer interfaces.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 from pathlib import Path
 
 import fakeredis
@@ -44,16 +43,16 @@ def main() -> None:
         args.alerts,
         args.transactions,
     )
-    segments = preparer.segment_metadata().sort(
-        "event_anchor_timestamp", descending=True
-    ).head(args.entity_limit)
+    segments = (
+        preparer.segment_metadata()
+        .sort("event_anchor_timestamp", descending=True)
+        .head(args.entity_limit)
+    )
     transactions = preparer.point_in_time_transactions(selected_segments=segments)
 
     replay = HistoricalStreamReplaySimulator(transactions, segments)
     redis_store = RedisRealtimeStateStore(fakeredis.FakeRedis(), zone_count=4)
-    history = HistoricalPostgreSQLRepository(
-        f"sqlite:///{work / 'replay_history.db'}"
-    )
+    history = HistoricalPostgreSQLRepository(f"sqlite:///{work / 'replay_history.db'}")
     history.create_schema()
     coordinator = NightlyHistoricalBatchCoordinator(redis_store, history)
 
@@ -70,7 +69,9 @@ def main() -> None:
             for row in chunk.iter_rows(named=True)
         ]
         redis_store.append_transaction_events(events)
-        for zone in sorted({redis_store.zone_for_entity(event.entity_id) for event in events}):
+        for zone in sorted(
+            {redis_store.zone_for_entity(event.entity_id) for event in events}
+        ):
             coordinator.compact_zone(zone=zone)
 
     policy = LabelAvailabilityPolicyContract(
@@ -79,9 +80,11 @@ def main() -> None:
         dismissed_minimum_delay_days=7,
         dismissed_maximum_delay_days=30,
     )
-    label_events = TemporalLabelAvailabilitySimulator(policy).build_label_events(
-        segments
-    ).collect()
+    label_events = (
+        TemporalLabelAvailabilitySimulator(policy)
+        .build_label_events(segments)
+        .collect()
+    )
     # In a real replay, append each label only when the replay clock reaches its
     # label_available_timestamp.  The compact demo publishes them after the
     # transaction replay to demonstrate the independent stream.

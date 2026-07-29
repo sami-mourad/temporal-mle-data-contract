@@ -57,7 +57,9 @@ def write_table(frame: pl.LazyFrame, output: Path, stem: str) -> pl.DataFrame:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output-directory", default="data/periodicity_weighting_calculation_trace")
+    parser.add_argument(
+        "--output-directory", default="data/periodicity_weighting_calculation_trace"
+    )
     args = parser.parse_args()
     output = Path(args.output_directory)
     output.mkdir(parents=True, exist_ok=True)

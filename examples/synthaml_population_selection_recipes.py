@@ -55,9 +55,11 @@ def run_recipes(
         inspection_entities_per_label=2,
     )
     selected = selection["selected_segments"].collect(engine="streaming").rechunk()
-    complete = preparer.point_in_time_transactions(
-        selected_segments=selected.lazy()
-    ).collect(engine="streaming").rechunk()
+    complete = (
+        preparer.point_in_time_transactions(selected_segments=selected.lazy())
+        .collect(engine="streaming")
+        .rechunk()
+    )
 
     recipes = {
         "selected_segments": selected,
@@ -86,9 +88,9 @@ def run_recipes(
         historical_rows_per_entity=10,
         detection_rows_per_entity=15,
     )
-    recipes["phase_balanced_inspection_sample"] = inspection[
-        "combined_sample"
-    ].collect(engine="streaming")
+    recipes["phase_balanced_inspection_sample"] = inspection["combined_sample"].collect(
+        engine="streaming"
+    )
     recipes["phase_balanced_inspection_integrity"] = (
         PolarsTemporalHistorySampler.inspection_sample_integrity(
             complete.lazy(),

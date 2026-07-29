@@ -192,7 +192,9 @@ def test_integrity_report_proves_containment_mass_uniqueness_and_boundaries() ->
         ({"quota": 0}, "quota must be positive"),
     ],
 )
-def test_invalid_even_spacing_arguments_are_rejected(kwargs: dict[str, int], message: str) -> None:
+def test_invalid_even_spacing_arguments_are_rejected(
+    kwargs: dict[str, int], message: str
+) -> None:
     with pytest.raises(ValueError, match=message):
         PolarsTemporalHistorySampler.evenly_spaced_rows(_history(), **kwargs)
 

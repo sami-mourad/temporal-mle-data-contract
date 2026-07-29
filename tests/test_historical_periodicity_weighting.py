@@ -181,14 +181,14 @@ def test_calendar_components_contribute_independently() -> None:
         metric_windows=("1h",),
         detection_horizon="1d",
     )
-    common = dict(
-        detection_states=states,
-        metric_windows=("1h",),
-        detection_horizon="1d",
-        history_windows={"14d": "14d"},
-        historical_evaluation_interval="1h",
-        include_momentum_features=False,
-    )
+    common = {
+        "detection_states": states,
+        "metric_windows": ("1h",),
+        "detection_horizon": "1d",
+        "history_windows": {"14d": "14d"},
+        "historical_evaluation_interval": "1h",
+        "include_momentum_features": False,
+    }
 
     hour_only = engine.historical_features(
         **common,

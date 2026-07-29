@@ -130,19 +130,16 @@ def direct_terminal_window_guardrail(
         pl.lit(metric_window).alias("metric_window"),
         pl.col("transaction_count").alias("engine_transaction_count"),
         pl.col("transaction_amount_flow").alias("engine_transaction_amount_flow"),
-        pl.col("absolute_transaction_amount_flow").alias(
-            "engine_absolute_amount_flow"
-        ),
+        pl.col("absolute_transaction_amount_flow").alias("engine_absolute_amount_flow"),
         pl.col("transaction_amount_mean").alias("engine_transaction_amount_mean"),
         pl.col("transaction_amount_standard_deviation").alias(
             "engine_transaction_amount_std"
         ),
     )
     return pl.concat([engine, direct], how="horizontal").with_columns(
-        (
-            pl.col("engine_transaction_count")
-            - pl.col("direct_transaction_count")
-        ).alias("count_difference"),
+        (pl.col("engine_transaction_count") - pl.col("direct_transaction_count")).alias(
+            "count_difference"
+        ),
         (
             pl.col("engine_transaction_amount_flow")
             - pl.col("direct_transaction_amount_flow")
@@ -267,7 +264,7 @@ def main() -> None:
         metric_windows=metric_windows,
         detection_horizon=args.detection_horizon,
     )
-    states_table = write_evidence(
+    write_evidence(
         states,
         output,
         "06_detection_states",
@@ -313,8 +310,7 @@ def main() -> None:
     write_evidence(direct_guardrail, output, "07_direct_terminal_state_guardrail")
 
     expected_endpoints = int(
-        engine._duration_seconds(args.detection_horizon)
-        / engine._base_interval_seconds
+        engine._duration_seconds(args.detection_horizon) / engine._base_interval_seconds
     )
     endpoint_counts = (
         states.group_by("AlertID", "Channel", "metric_window")
@@ -379,17 +375,16 @@ def main() -> None:
             / pl.col("effective_observation_weight").sum()
         ).alias("manually_reconstructed_weighted_mean")
     )
-    generated_mean = (
-        contextual_table.filter(
-            pl.col("detection_endpoint_index") == expected_endpoints
-        )
-        .select(
-            pl.col(
-                "historical_reference__review_history__weighted_mean__transaction_amount_mean"
-            ).alias("generated_weighted_mean")
-        )
+    generated_mean = contextual_table.filter(
+        pl.col("detection_endpoint_index") == expected_endpoints
+    ).select(
+        pl.col(
+            "historical_reference__review_history__weighted_mean__transaction_amount_mean"
+        ).alias("generated_weighted_mean")
     )
-    reconstruction = pl.concat([manual_mean, generated_mean], how="horizontal").with_columns(
+    reconstruction = pl.concat(
+        [manual_mean, generated_mean], how="horizontal"
+    ).with_columns(
         (
             pl.col("manually_reconstructed_weighted_mean")
             - pl.col("generated_weighted_mean")

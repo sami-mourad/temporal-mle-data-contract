@@ -19,7 +19,11 @@ def main() -> None:
     args = parser.parse_args()
     config = FeastRepositoryReleaseConfig.read_json(args.config)
     source = config.validate_source(args.config, verify_hash=True)
-    print(json.dumps({**config.summary(args.config), "validated_source": str(source)}, indent=2))
+    print(
+        json.dumps(
+            {**config.summary(args.config), "validated_source": str(source)}, indent=2
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -16,9 +16,9 @@ names, and content hash.  Feature calculation remains outside Feast.
 from __future__ import annotations
 
 import hashlib
-import json
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal, Mapping
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -64,7 +64,7 @@ class FeastRepositoryReleaseConfig(BaseModel):
         return digest.hexdigest()
 
     @classmethod
-    def read_json(cls, path: str | Path) -> "FeastRepositoryReleaseConfig":
+    def read_json(cls, path: str | Path) -> FeastRepositoryReleaseConfig:
         return cls.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
     def write_json(self, path: str | Path) -> Path:

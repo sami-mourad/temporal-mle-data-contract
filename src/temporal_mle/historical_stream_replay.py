@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import datetime
-from uuid import uuid5, NAMESPACE_URL
 
 import polars as pl
 
@@ -76,7 +75,11 @@ class HistoricalStreamReplaySimulator:
     ) -> pl.LazyFrame:
         """Create feature-evaluation points ending exactly at the event anchor."""
         metadata = self.segment_metadata
-        required = {self.entity_column, "segment_start_timestamp", self.event_anchor_timestamp_column}
+        required = {
+            self.entity_column,
+            "segment_start_timestamp",
+            self.event_anchor_timestamp_column,
+        }
         missing = required - set(metadata.collect_schema().names())
         if missing:
             raise ValueError(f"missing columns: {sorted(missing)}")
@@ -168,8 +171,7 @@ class DelayedSupervisionReplayBuilder:
                 validate="m:1",
             )
             .filter(
-                pl.col("label_available_timestamp")
-                <= pl.lit(training_cutoff_timestamp)
+                pl.col("label_available_timestamp") <= pl.lit(training_cutoff_timestamp)
             )
             .with_columns(
                 pl.lit("observed").alias("supervision_state"),

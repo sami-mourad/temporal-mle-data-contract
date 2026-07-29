@@ -12,8 +12,9 @@ It does not accept raw transaction events and it does not calculate features.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 
 class FeastPointInTimeMaterializer:
@@ -196,14 +197,18 @@ class FeastPointInTimeMaterializer:
             # Feast may return the entity under an unprefixed join key while
             # feature values use full feature-view names.  The entity is still
             # required as an explicit comparison key.
-            raise ValueError(f"online result is missing entity column {entity_column!r}")
+            raise ValueError(
+                f"online result is missing entity column {entity_column!r}"
+            )
         if offline.select(pl.col(entity_column).n_unique()).item() != offline.height:
             raise ValueError("historical parity input must have one row per entity")
         if online.select(pl.col(entity_column).n_unique()).item() != online.height:
             raise ValueError("online parity input must have one row per entity")
 
         rows: list[dict[str, object]] = []
-        offline_rows = {row[entity_column]: row for row in offline.iter_rows(named=True)}
+        offline_rows = {
+            row[entity_column]: row for row in offline.iter_rows(named=True)
+        }
         online_rows = {row[entity_column]: row for row in online.iter_rows(named=True)}
         if set(offline_rows) != set(online_rows):
             raise ValueError("offline and online entity populations differ")
@@ -263,7 +268,9 @@ class FeastPointInTimeMaterializer:
                     difference = None
                     passes = offline_value is None and online_value is None
                 elif isinstance(offline_value, bool) or isinstance(online_value, bool):
-                    difference = 0.0 if bool(offline_value) == bool(online_value) else 1.0
+                    difference = (
+                        0.0 if bool(offline_value) == bool(online_value) else 1.0
+                    )
                     passes = bool(offline_value) == bool(online_value)
                 elif isinstance(offline_value, (int, float)) and isinstance(
                     online_value, (int, float)

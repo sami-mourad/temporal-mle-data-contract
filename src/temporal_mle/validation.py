@@ -79,16 +79,20 @@ class PolarsBatchContractValidator:
                 row_count=0,
                 checks=checks,
             )
-        metrics = frame.select(
-            pl.len().alias("row_count"),
-            pl.col(entity_column).null_count().alias("null_entity_count"),
-            pl.col(timestamp_column).null_count().alias("null_timestamp_count"),
-            pl.col(amount_column).null_count().alias("null_amount_count"),
-            pl.col(channel_column).null_count().alias("null_channel_count"),
-            pl.col(timestamp_column).min().alias("minimum_timestamp"),
-            pl.col(timestamp_column).max().alias("maximum_timestamp"),
-            pl.col(amount_column).is_finite().all().alias("all_amounts_finite"),
-        ).collect().row(0, named=True)
+        metrics = (
+            frame.select(
+                pl.len().alias("row_count"),
+                pl.col(entity_column).null_count().alias("null_entity_count"),
+                pl.col(timestamp_column).null_count().alias("null_timestamp_count"),
+                pl.col(amount_column).null_count().alias("null_amount_count"),
+                pl.col(channel_column).null_count().alias("null_channel_count"),
+                pl.col(timestamp_column).min().alias("minimum_timestamp"),
+                pl.col(timestamp_column).max().alias("maximum_timestamp"),
+                pl.col(amount_column).is_finite().all().alias("all_amounts_finite"),
+            )
+            .collect()
+            .row(0, named=True)
+        )
         checks.extend(
             [
                 self._check(
@@ -171,20 +175,21 @@ class PolarsBatchContractValidator:
                 row_count=0,
                 checks=checks,
             )
-        metrics = frame.select(
-            pl.len().alias("row_count"),
-            pl.col(entity_column).n_unique().alias("unique_entity_count"),
-            (
-                pl.col("segment_start_timestamp")
-                <= pl.col("event_anchor_timestamp")
+        metrics = (
+            frame.select(
+                pl.len().alias("row_count"),
+                pl.col(entity_column).n_unique().alias("unique_entity_count"),
+                (pl.col("segment_start_timestamp") <= pl.col("event_anchor_timestamp"))
+                .all()
+                .alias("ordered_segments"),
+                (pl.col("transaction_count") >= 1).all().alias("positive_counts"),
+                (pl.col("observed_channel_count") >= 1)
+                .all()
+                .alias("positive_channel_counts"),
             )
-            .all()
-            .alias("ordered_segments"),
-            (pl.col("transaction_count") >= 1).all().alias("positive_counts"),
-            (pl.col("observed_channel_count") >= 1)
-            .all()
-            .alias("positive_channel_counts"),
-        ).collect().row(0, named=True)
+            .collect()
+            .row(0, named=True)
+        )
         checks.extend(
             [
                 self._check(
@@ -249,17 +254,21 @@ class PolarsBatchContractValidator:
                 row_count=0,
                 checks=checks,
             )
-        metrics = frame.select(
-            pl.len().alias("row_count"),
-            pl.col(entity_column).n_unique().alias("unique_entity_count"),
-            pl.col("label_available_timestamp")
-            .null_count()
-            .alias("null_availability_count"),
-            pl.col("label_value")
-            .is_in(["Reported", "Dismissed"])
-            .all()
-            .alias("valid_outcome_vocabulary"),
-        ).collect().row(0, named=True)
+        metrics = (
+            frame.select(
+                pl.len().alias("row_count"),
+                pl.col(entity_column).n_unique().alias("unique_entity_count"),
+                pl.col("label_available_timestamp")
+                .null_count()
+                .alias("null_availability_count"),
+                pl.col("label_value")
+                .is_in(["Reported", "Dismissed"])
+                .all()
+                .alias("valid_outcome_vocabulary"),
+            )
+            .collect()
+            .row(0, named=True)
+        )
         checks.extend(
             [
                 self._check(
@@ -289,7 +298,6 @@ class PolarsBatchContractValidator:
             row_count=int(metrics["row_count"]),
             checks=checks,
         )
-
 
     def validate_feature_snapshots(
         self,
@@ -352,9 +360,7 @@ class PolarsBatchContractValidator:
             )
         for column in numerical_feature_columns:
             expressions.append(
-                pl.col(column).drop_nulls().is_finite().all().alias(
-                    f"finite__{column}"
-                )
+                pl.col(column).drop_nulls().is_finite().all().alias(f"finite__{column}")
             )
         metrics = frame.select(*expressions).collect().row(0, named=True)
         checks.extend(
@@ -451,30 +457,31 @@ class PolarsBatchContractValidator:
                 row_count=0,
                 checks=checks,
             )
-        metrics = frame.select(
-            pl.len().alias("row_count"),
-            pl.col("prediction_id").n_unique().alias("unique_prediction_count"),
-            pl.col("fraud_probability")
-            .is_between(0.0, 1.0, closed="both")
-            .all()
-            .alias("probability_in_range"),
-            pl.col("decision_threshold")
-            .is_between(0.0, 1.0, closed="both")
-            .all()
-            .alias("threshold_in_range"),
-            (
-                pl.col("prediction_timestamp")
-                >= pl.col("evaluation_timestamp")
+        metrics = (
+            frame.select(
+                pl.len().alias("row_count"),
+                pl.col("prediction_id").n_unique().alias("unique_prediction_count"),
+                pl.col("fraud_probability")
+                .is_between(0.0, 1.0, closed="both")
+                .all()
+                .alias("probability_in_range"),
+                pl.col("decision_threshold")
+                .is_between(0.0, 1.0, closed="both")
+                .all()
+                .alias("threshold_in_range"),
+                (pl.col("prediction_timestamp") >= pl.col("evaluation_timestamp"))
+                .all()
+                .alias("prediction_after_evaluation"),
+                (
+                    pl.col("predicted_positive")
+                    == (pl.col("fraud_probability") >= pl.col("decision_threshold"))
+                )
+                .all()
+                .alias("decision_consistent_with_probability"),
             )
-            .all()
-            .alias("prediction_after_evaluation"),
-            (
-                pl.col("predicted_positive")
-                == (pl.col("fraud_probability") >= pl.col("decision_threshold"))
-            )
-            .all()
-            .alias("decision_consistent_with_probability"),
-        ).collect().row(0, named=True)
+            .collect()
+            .row(0, named=True)
+        )
         checks.extend(
             [
                 self._check(
@@ -545,16 +552,20 @@ class PolarsBatchContractValidator:
                 row_count=0,
                 checks=checks,
             )
-        metrics = frame.select(
-            pl.len().alias("row_count"),
-            pl.col(label_column).null_count().alias("null_label_count"),
-            (
-                pl.col(label_available_timestamp_column)
-                <= pl.lit(training_cutoff_timestamp)
+        metrics = (
+            frame.select(
+                pl.len().alias("row_count"),
+                pl.col(label_column).null_count().alias("null_label_count"),
+                (
+                    pl.col(label_available_timestamp_column)
+                    <= pl.lit(training_cutoff_timestamp)
+                )
+                .all()
+                .alias("all_labels_matured"),
             )
-            .all()
-            .alias("all_labels_matured"),
-        ).collect().row(0, named=True)
+            .collect()
+            .row(0, named=True)
+        )
         checks.extend(
             [
                 self._check(
@@ -615,21 +626,15 @@ class GreatExpectationsBatchValidator:
         source_name = f"source__{asset_name}"
         data_source = context.data_sources.add_pandas(name=source_name)
         asset = data_source.add_dataframe_asset(name=asset_name)
-        batch_definition = asset.add_batch_definition_whole_dataframe(
-            "whole_dataframe"
-        )
-        batch = batch_definition.get_batch(
-            batch_parameters={"dataframe": pandas_frame}
-        )
+        batch_definition = asset.add_batch_definition_whole_dataframe("whole_dataframe")
+        batch = batch_definition.get_batch(batch_parameters={"dataframe": pandas_frame})
 
         results = []
         for specification in expectations:
             expectation_type = specification["type"]
             expectation_class = getattr(gx.expectations, expectation_type)
             kwargs = {
-                key: value
-                for key, value in specification.items()
-                if key != "type"
+                key: value for key, value in specification.items() if key != "type"
             }
             result = batch.validate(expectation_class(**kwargs))
             results.append(

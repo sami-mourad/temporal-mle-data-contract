@@ -49,13 +49,9 @@ def main() -> None:
         args.transactions,
     )
     repository = (
-        HistoricalPostgreSQLRepository(args.database_url)
-        if args.database_url
-        else None
+        HistoricalPostgreSQLRepository(args.database_url) if args.database_url else None
     )
-    orchestrator = TemporalMLEDataLayerOrchestrator(
-        historical_repository=repository
-    )
+    orchestrator = TemporalMLEDataLayerOrchestrator(historical_repository=repository)
     artifacts = orchestrator.initialize_cold_start_history(
         preparer,
         minimum_transaction_count=args.minimum_transactions,

@@ -40,9 +40,7 @@ def write_synthaml_smoke_fixture(
                 {
                     "AlertID": entity_id,
                     "Outcome": (
-                        "Report"
-                        if entity_id <= reported_entity_count
-                        else "Dismiss"
+                        "Report" if entity_id <= reported_entity_count else "Dismiss"
                     ),
                     "Date": (anchor + timedelta(days=2)).date().isoformat(),
                 }
@@ -60,9 +58,7 @@ def write_synthaml_smoke_fixture(
             for position in range(transaction_count):
                 timestamp = start + timedelta(hours=position)
                 entry = "credit" if (position + entity_id) % 2 == 0 else "debit"
-                transaction_type = (
-                    "card" if (position + entity_id) % 3 else "wire"
-                )
+                transaction_type = "card" if (position + entity_id) % 3 else "wire"
                 amount_basis = (
                     (entity_id % 4) * 20
                     + (position % 24)

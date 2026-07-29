@@ -5,15 +5,20 @@ boundary, calculates static, temporal, pooled, and scientific features, and
 assembles one model/Feast-ready row per anchor.  It intentionally stops before
 model training so the data and feature contract remains independently reviewable.
 """
+
 from __future__ import annotations
-import argparse, json
+
+import argparse
+import json
 from pathlib import Path
+
 import polars as pl
+
 from temporal_mle import (
-    PolarsTemporalDatasetPreparer,
-    PolarsTransactionSegmentStaticFeatureEngine,
     PolarsDetectionTrajectoryFeatureEngine,
+    PolarsTemporalDatasetPreparer,
     PolarsTrajectoryFeatureIntegrityAuditor,
+    PolarsTransactionSegmentStaticFeatureEngine,
     ScientificSequenceFeatureEngine,
 )
 
@@ -33,9 +38,7 @@ def materialize(
     retains common identity columns plus the first bounded feature columns.
     """
     table = (
-        frame.collect(engine="streaming")
-        if isinstance(frame, pl.LazyFrame)
-        else frame
+        frame.collect(engine="streaming") if isinstance(frame, pl.LazyFrame) else frame
     ).rechunk()
     table.write_parquet(directory / f"{name}.parquet")
     identity_candidates = (
@@ -55,9 +58,7 @@ def materialize(
         *identity,
         *remaining[: max(0, int(maximum_preview_columns) - len(identity))],
     ]
-    table.select(preview_columns).head(500).write_csv(
-        directory / f"{name}.preview.csv"
-    )
+    table.select(preview_columns).head(500).write_csv(directory / f"{name}.preview.csv")
     print(
         f"{name}: rows={table.height:,}, columns={table.width:,}, "
         f"preview_columns={len(preview_columns):,}"
@@ -78,8 +79,12 @@ def main() -> None:
     parser.add_argument("--history-window", default="90d")
     parser.add_argument("--historical-evaluation-interval", default="1h")
     parser.add_argument("--sequence-interval", default="1h")
-    parser.add_argument("--minimum-pre-detection-transaction-count", type=int, default=10)
-    parser.add_argument("--minimum-detection-horizon-transaction-count", type=int, default=10)
+    parser.add_argument(
+        "--minimum-pre-detection-transaction-count", type=int, default=10
+    )
+    parser.add_argument(
+        "--minimum-detection-horizon-transaction-count", type=int, default=10
+    )
     parser.add_argument(
         "--metric-window",
         action="append",
@@ -87,10 +92,13 @@ def main() -> None:
         help="Repeat to override the default 5m/1h/6h/24h metric grid.",
     )
     args = parser.parse_args()
-    out = Path(args.output_directory); out.mkdir(parents=True, exist_ok=True)
-    (out/'00_run_contract.json').write_text(json.dumps(vars(args), indent=2))
+    out = Path(args.output_directory)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "00_run_contract.json").write_text(json.dumps(vars(args), indent=2))
 
-    preparer = PolarsTemporalDatasetPreparer.from_synthaml_csv(args.alerts, args.transactions)
+    preparer = PolarsTemporalDatasetPreparer.from_synthaml_csv(
+        args.alerts, args.transactions
+    )
     selection = preparer.select_development_segments(
         label_target_counts={"Reported": args.reported, "Dismissed": args.dismissed},
         minimum_transaction_count=args.minimum_transaction_count,
@@ -109,17 +117,21 @@ def main() -> None:
     )
     selected = materialize(selection["selected_segments"], out, "01_selected_segments")
     materialize(selection["development_selection_report"], out, "02_selection_report")
-    history = preparer.point_in_time_transactions(selected_segments=selection["selected_segments"])
+    history = preparer.point_in_time_transactions(
+        selected_segments=selection["selected_segments"]
+    )
     history_table = materialize(history, out, "03_complete_selected_history")
-    anchors = selected.lazy().select("AlertID", "event_anchor_timestamp", "final_outcome", "alert_raised_timestamp")
+    anchors = selected.lazy().select(
+        "AlertID", "event_anchor_timestamp", "final_outcome", "alert_raised_timestamp"
+    )
 
     static_engine = PolarsTransactionSegmentStaticFeatureEngine(
         history,
         anchors,
         segment_context_columns=("final_outcome", "alert_raised_timestamp"),
     )
-    static_global = materialize(static_engine.entity_features(), out, "04_static_entity_features")
-    static_channel = materialize(static_engine.channel_features(), out, "05_static_channel_features")
+    materialize(static_engine.entity_features(), out, "04_static_entity_features")
+    materialize(static_engine.channel_features(), out, "05_static_channel_features")
     channels = sorted(history_table["Channel"].unique().to_list())
     keys = [
         "AlertID",
@@ -148,10 +160,7 @@ def main() -> None:
     materialize(mass, out, "07_bin_mass_reconciliation")
 
     metric_windows = tuple(
-        dict.fromkeys(
-            args.metric_windows
-            or (args.base_interval, "1h", "6h", "24h")
-        )
+        dict.fromkeys(args.metric_windows or (args.base_interval, "1h", "6h", "24h"))
     )
     states = trajectory_engine.detection_states(
         metric_windows=metric_windows,
@@ -160,7 +169,9 @@ def main() -> None:
     materialize(states, out, "08_detection_states")
     persisted_states = pl.scan_parquet(out / "08_detection_states.parquet")
     expected = PolarsTrajectoryFeatureIntegrityAuditor.expected_endpoint_count(
-        detection_horizon_seconds=trajectory_engine._duration_seconds(args.detection_horizon),
+        detection_horizon_seconds=trajectory_engine._duration_seconds(
+            args.detection_horizon
+        ),
         base_interval_seconds=trajectory_engine._base_interval_seconds,
     )
     state_audit = PolarsTrajectoryFeatureIntegrityAuditor.detection_state_integrity(
@@ -169,9 +180,7 @@ def main() -> None:
     materialize(state_audit, out, "09_detection_state_integrity")
 
     required_momentum_windows = {"1h", "6h", "24h"}
-    include_momentum_features = required_momentum_windows.issubset(
-        set(metric_windows)
-    )
+    include_momentum_features = required_momentum_windows.issubset(set(metric_windows))
     contextual = trajectory_engine.historical_features(
         persisted_states,
         metric_windows=metric_windows,
@@ -181,18 +190,24 @@ def main() -> None:
         include_momentum_features=include_momentum_features,
     )
     contextual_table = materialize(contextual, out, "10_contextual_detection_features")
-    persisted_contextual = pl.scan_parquet(out / "10_contextual_detection_features.parquet")
-    z_columns = [c for c in contextual_table.columns if c.startswith("standardized_deviation__")]
+    persisted_contextual = pl.scan_parquet(
+        out / "10_contextual_detection_features.parquet"
+    )
+    z_columns = [
+        c for c in contextual_table.columns if c.startswith("standardized_deviation__")
+    ]
     pooled = trajectory_engine.pool_detection_trajectory(
         persisted_contextual,
         metric_columns=(
-            "transaction_count", "transaction_amount_flow",
-            "absolute_transaction_amount_flow", "transaction_amount_mean",
+            "transaction_count",
+            "transaction_amount_flow",
+            "absolute_transaction_amount_flow",
+            "transaction_amount_mean",
             *z_columns[:8],
         ),
     )
     pooled_table = materialize(pooled, out, "11_pooled_detection_features")
-    persisted_pooled = pl.scan_parquet(out / "11_pooled_detection_features.parquet")
+    pl.scan_parquet(out / "11_pooled_detection_features.parquet")
     materialize(
         trajectory_engine.wide_pooled_features(
             pooled_table.lazy(),
@@ -280,27 +295,30 @@ def main() -> None:
         (pl.col("evaluation_timestamp") <= pl.col("event_anchor_timestamp"))
         .all()
         .alias("evaluation_not_after_anchor"),
-        pl.col("final_outcome").filter(pl.col("final_outcome") == "Reported")
+        pl.col("final_outcome")
+        .filter(pl.col("final_outcome") == "Reported")
         .len()
         .alias("reported_rows"),
-        pl.col("final_outcome").filter(pl.col("final_outcome") == "Dismissed")
+        pl.col("final_outcome")
+        .filter(pl.col("final_outcome") == "Dismissed")
         .len()
         .alias("dismissed_rows"),
     ).with_columns(
         (
             (pl.col("row_count") == pl.col("unique_entity_count"))
-            & (
-                pl.col("row_count")
-                == pl.col("unique_entity_evaluation_count")
-            )
+            & (pl.col("row_count") == pl.col("unique_entity_evaluation_count"))
             & pl.col("evaluation_not_after_anchor")
-            & (pl.col("reported_rows") + pl.col("dismissed_rows") == pl.col("row_count"))
+            & (
+                pl.col("reported_rows") + pl.col("dismissed_rows")
+                == pl.col("row_count")
+            )
         ).alias("passes_final_snapshot_integrity")
     )
     materialize(integrity, out, "14_final_feature_snapshot_integrity")
     if not integrity["passes_final_snapshot_integrity"].all():
         raise AssertionError("final feature snapshot integrity failed")
     print("End-to-end feature-materialization demo complete.")
+
 
 if __name__ == "__main__":
     main()

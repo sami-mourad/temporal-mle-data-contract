@@ -23,7 +23,9 @@ def build_fixture() -> tuple[pl.DataFrame, float]:
     interval = timedelta(minutes=30)
     total_points = 48  # three historical blocks plus one detection block.
     expected_period_seconds = 2.0 * 60.0 * 60.0
-    timestamps = [anchor - interval * (total_points - index - 1) for index in range(total_points)]
+    timestamps = [
+        anchor - interval * (total_points - index - 1) for index in range(total_points)
+    ]
     phase = np.arange(total_points, dtype=float)
     counts = 5.0 + 4.0 * np.sin(2.0 * np.pi * phase / 4.0)
     table = pl.DataFrame(
@@ -77,8 +79,7 @@ def main() -> None:
     features.write_csv(args.output_directory / "01_scientific_features.csv")
 
     column = (
-        "advanced__transaction_count__lomb_scargle_peak_period_seconds__"
-        "detection_value"
+        "advanced__transaction_count__lomb_scargle_peak_period_seconds__detection_value"
     )
     observed = float(features[column][0])
     relative_error = abs(observed - expected_period) / expected_period
@@ -92,7 +93,9 @@ def main() -> None:
         json.dumps(guardrail, indent=2),
         encoding="utf-8",
     )
-    print(bins.select("state_timestamp", "block_role", "base_interval_transaction_count"))
+    print(
+        bins.select("state_timestamp", "block_role", "base_interval_transaction_count")
+    )
     print(features)
     print(json.dumps(guardrail, indent=2))
     if not guardrail["passes_known_period_guardrail"]:

@@ -92,7 +92,5 @@ def test_mlflow_release_imports_and_scores_through_bentoml(
         feature_values=sample.iloc[0].to_dict(),
     )
     assert 0.0 <= trace.fraud_probability <= 1.0
-    assert trace.decision == (
-        trace.fraud_probability >= trace.decision_threshold
-    )
+    assert trace.decision == (trace.fraud_probability >= trace.decision_threshold)
     assert trace.release_id == result.release_manifest.release_id

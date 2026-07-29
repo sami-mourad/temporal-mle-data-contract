@@ -12,10 +12,10 @@ boundaries remain the same.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+import json
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from hashlib import sha256
-import json
 from typing import Any
 
 import polars as pl
@@ -30,7 +30,6 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
-    Text,
     create_engine,
     delete,
     insert,
@@ -54,7 +53,12 @@ class HistoricalPostgreSQLRepository:
             self.metadata,
             Column("transaction_event_id", String(128), primary_key=True),
             Column("entity_id", String(128), nullable=False, index=True),
-            Column("transaction_timestamp", DateTime(timezone=False), nullable=False, index=True),
+            Column(
+                "transaction_timestamp",
+                DateTime(timezone=False),
+                nullable=False,
+                index=True,
+            ),
             Column("transaction_amount", Float, nullable=False),
             Column("channel", String(128), nullable=False),
             Column("zone", String(64), nullable=False, index=True),
@@ -67,8 +71,15 @@ class HistoricalPostgreSQLRepository:
             self.metadata,
             Column("entity_id", String(128), primary_key=True),
             Column("segment_start_timestamp", DateTime(timezone=False), nullable=False),
-            Column("event_anchor_timestamp", DateTime(timezone=False), nullable=False, index=True),
-            Column("previous_transaction_timestamp_at_anchor", DateTime(timezone=False)),
+            Column(
+                "event_anchor_timestamp",
+                DateTime(timezone=False),
+                nullable=False,
+                index=True,
+            ),
+            Column(
+                "previous_transaction_timestamp_at_anchor", DateTime(timezone=False)
+            ),
             Column("transaction_count", BigInteger, nullable=False),
             Column("observed_channel_count", Integer, nullable=False),
             Column("alert_raised_timestamp", DateTime(timezone=False)),
@@ -82,7 +93,12 @@ class HistoricalPostgreSQLRepository:
             Column("label_event_id", String(128), primary_key=True),
             Column("entity_id", String(128), nullable=False, index=True),
             Column("label_value", String(32), nullable=False),
-            Column("label_available_timestamp", DateTime(timezone=False), nullable=False, index=True),
+            Column(
+                "label_available_timestamp",
+                DateTime(timezone=False),
+                nullable=False,
+                index=True,
+            ),
             Column("alert_raised_timestamp", DateTime(timezone=False)),
             Column("label_source", String(128), nullable=False),
             Column("label_availability_policy_version", String(128)),
@@ -94,7 +110,12 @@ class HistoricalPostgreSQLRepository:
             self.metadata,
             Column("sample_id", String(256), primary_key=True),
             Column("entity_id", String(128), nullable=False, index=True),
-            Column("evaluation_timestamp", DateTime(timezone=False), nullable=False, index=True),
+            Column(
+                "evaluation_timestamp",
+                DateTime(timezone=False),
+                nullable=False,
+                index=True,
+            ),
             Column("event_anchor_timestamp", DateTime(timezone=False)),
             Column("feature_service_name", String(128), nullable=False),
             Column("feature_schema_version", String(128), nullable=False),
@@ -150,10 +171,14 @@ class HistoricalPostgreSQLRepository:
             self.metadata,
             Column("source_name", String(128), primary_key=True),
             Column("zone", String(64), primary_key=True),
-            Column("last_transaction_stream_id", String(64), nullable=False, default="0-0"),
+            Column(
+                "last_transaction_stream_id", String(64), nullable=False, default="0-0"
+            ),
             Column("last_label_stream_id", String(64), nullable=False, default="0-0"),
             Column("last_feature_stream_id", String(64), nullable=False, default="0-0"),
-            Column("last_prediction_stream_id", String(64), nullable=False, default="0-0"),
+            Column(
+                "last_prediction_stream_id", String(64), nullable=False, default="0-0"
+            ),
             Column("updated_timestamp", DateTime(timezone=False), nullable=False),
         )
         self.entity_zone_assignments = Table(
@@ -180,6 +205,7 @@ class HistoricalPostgreSQLRepository:
             if hasattr(value, "item"):
                 return value.item()
             return value
+
         return {str(key): convert(value) for key, value in record.items()}
 
     @staticmethod
@@ -210,7 +236,9 @@ class HistoricalPostgreSQLRepository:
                 predicate = None
                 for column in conflict_columns:
                     condition = table.c[column] == record[column]
-                    predicate = condition if predicate is None else predicate & condition
+                    predicate = (
+                        condition if predicate is None else predicate & condition
+                    )
                 conn.execute(delete(table).where(predicate))
             conn.execute(insert(table), records)
             if context is not None:
@@ -362,9 +390,7 @@ class HistoricalPostgreSQLRepository:
                 "observed_channel_count": int(raw["observed_channel_count"]),
                 "alert_raised_timestamp": raw.get("alert_raised_timestamp"),
                 "final_outcome": raw.get("final_outcome"),
-                "alert_generation_lag_seconds": raw.get(
-                    "alert_generation_lag_seconds"
-                ),
+                "alert_generation_lag_seconds": raw.get("alert_generation_lag_seconds"),
                 "updated_timestamp": now,
             }
             for raw in records
@@ -393,12 +419,16 @@ class HistoricalPostgreSQLRepository:
 
     def get_watermark(self, *, source_name: str, zone: str) -> dict[str, str]:
         with self.engine.connect() as connection:
-            row = connection.execute(
-                select(self.ingestion_watermarks).where(
-                    (self.ingestion_watermarks.c.source_name == source_name)
-                    & (self.ingestion_watermarks.c.zone == zone)
+            row = (
+                connection.execute(
+                    select(self.ingestion_watermarks).where(
+                        (self.ingestion_watermarks.c.source_name == source_name)
+                        & (self.ingestion_watermarks.c.zone == zone)
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             return {
                 "last_transaction_stream_id": "0-0",
@@ -443,7 +473,9 @@ class HistoricalPostgreSQLRepository:
 
     def table_dataframe(self, table_name: str) -> pl.DataFrame:
         table = self.metadata.tables.get(
-            f"{self.metadata.schema}.{table_name}" if self.metadata.schema else table_name
+            f"{self.metadata.schema}.{table_name}"
+            if self.metadata.schema
+            else table_name
         )
         if table is None:
             raise KeyError(f"unknown table: {table_name}")

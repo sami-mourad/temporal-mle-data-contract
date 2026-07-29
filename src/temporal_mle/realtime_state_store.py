@@ -17,10 +17,10 @@ feature computation.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
-from hashlib import blake2b, sha256
 import json
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from hashlib import blake2b, sha256
 from typing import Any, Protocol
 
 from .contracts import (
@@ -34,7 +34,12 @@ from .contracts import (
 
 class RedisClientProtocol(Protocol):
     def pipeline(self, transaction: bool = True): ...
-    def xread(self, streams: Mapping[str, str], count: int | None = None, block: int | None = None): ...
+    def xread(
+        self,
+        streams: Mapping[str, str],
+        count: int | None = None,
+        block: int | None = None,
+    ): ...
     def hgetall(self, name: str): ...
     def zrangebyscore(self, name: str, min: float, max: float): ...
     def get(self, name: str): ...
@@ -113,7 +118,9 @@ class RedisRealtimeStateStore:
             payload = event.model_dump(mode="json")
             payload["zone"] = zone
             serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-            event_member = event.transaction_id or sha256(serialized.encode()).hexdigest()
+            event_member = (
+                event.transaction_id or sha256(serialized.encode()).hexdigest()
+            )
             score = event.transaction_timestamp.timestamp()
             state_key = self._entity_key(event.entity_id, "state")
             existing_state = {
@@ -181,7 +188,9 @@ class RedisRealtimeStateStore:
                 mapping={
                     "supervision_state": "observed",
                     "label_available_timestamp": event.label_available_timestamp.isoformat(),
-                    "label_event_reference": sha256(serialized.encode()).hexdigest()[:24],
+                    "label_event_reference": sha256(serialized.encode()).hexdigest()[
+                        :24
+                    ],
                 },
             )
             results = pipeline.execute()
@@ -222,7 +231,9 @@ class RedisRealtimeStateStore:
             else FeatureSnapshotContract.model_validate(snapshot)
         )
         zone = self.zone_for_entity(value.entity_id)
-        key = self._entity_key(value.entity_id, f"features:{value.feature_service_name}")
+        key = self._entity_key(
+            value.entity_id, f"features:{value.feature_service_name}"
+        )
         existing = {
             self._decode(name): self._decode(item)
             for name, item in self.client.hgetall(key).items()
@@ -304,9 +315,7 @@ class RedisRealtimeStateStore:
                 json.loads(existing["prediction_timestamp"])
             )
             if value.prediction_timestamp < existing_timestamp:
-                raise ValueError(
-                    "stale prediction cannot replace newer online state"
-                )
+                raise ValueError("stale prediction cannot replace newer online state")
         serialized_prediction = value.model_dump_json()
         pipeline = self.client.pipeline(transaction=True)
         pipeline.xadd(
@@ -315,7 +324,10 @@ class RedisRealtimeStateStore:
         )
         pipeline.hset(
             latest_key,
-            mapping={key: json.dumps(item, default=self._json_default) for key, item in value.model_dump().items()},
+            mapping={
+                key: json.dumps(item, default=self._json_default)
+                for key, item in value.model_dump().items()
+            },
         )
         pipeline.expire(
             latest_key,
@@ -323,7 +335,9 @@ class RedisRealtimeStateStore:
         )
         pipeline.hset(
             self._entity_key(value.entity_id, "state"),
-            mapping={"latest_prediction_timestamp": value.prediction_timestamp.isoformat()},
+            mapping={
+                "latest_prediction_timestamp": value.prediction_timestamp.isoformat()
+            },
         )
         results = pipeline.execute()
         return self._decode(results[0])

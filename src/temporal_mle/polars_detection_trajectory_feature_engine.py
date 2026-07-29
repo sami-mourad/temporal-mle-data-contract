@@ -281,7 +281,6 @@ class PolarsDetectionTrajectoryFeatureEngine:
                     raise ValueError(f"invalid fixed duration: {value}") from error
         raise ValueError(f"duration must be fixed, for example 5m, 1h, or 7d: {value}")
 
-
     def _require_duration_multiple(
         self,
         value: str,
@@ -316,7 +315,9 @@ class PolarsDetectionTrajectoryFeatureEngine:
     def _safe_ratio(self, numerator: pl.Expr, denominator: pl.Expr) -> pl.Expr:
         """Return a signed ratio only when the denominator is materially nonzero."""
         return (
-            pl.when(denominator.is_not_null() & (denominator.abs() > self.numerical_epsilon))
+            pl.when(
+                denominator.is_not_null() & (denominator.abs() > self.numerical_epsilon)
+            )
             .then(numerator / denominator)
             .otherwise(None)
         )
@@ -509,7 +510,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
         exact; medians are stored as base-interval summaries.
         """
         keys = [self.entity_column, self.channel_column]
-        interval_microseconds = int(round(self._base_interval_seconds * 1_000_000))
+        interval_microseconds = round(self._base_interval_seconds * 1_000_000)
         bin_index_column = f"{self._PRIVATE_PREFIX}base_interval_index"
         event_age_column = f"{self._PRIVATE_PREFIX}event_age_microseconds"
 
@@ -567,30 +568,24 @@ class PolarsDetectionTrajectoryFeatureEngine:
                 self.event_anchor_timestamp_column
             ),
             *self._optional_label_first_aggregations(),
-            *[
-                pl.first(column).alias(column)
-                for column in self.anchor_context_columns
-            ],
+            *[pl.first(column).alias(column) for column in self.anchor_context_columns],
         )
 
-        right_edge_epoch_microseconds = (
-            pl.col(self.event_anchor_timestamp_column).dt.epoch("us")
-            - pl.col(bin_index_column) * pl.lit(interval_microseconds)
-        )
-        left_edge_epoch_microseconds = (
-            right_edge_epoch_microseconds - pl.lit(interval_microseconds)
+        right_edge_epoch_microseconds = pl.col(
+            self.event_anchor_timestamp_column
+        ).dt.epoch("us") - pl.col(bin_index_column) * pl.lit(interval_microseconds)
+        left_edge_epoch_microseconds = right_edge_epoch_microseconds - pl.lit(
+            interval_microseconds
         )
         return (
             grouped.with_columns(
-                right_edge_epoch_microseconds
-                .cast(pl.Datetime("us"))
-                .alias("state_timestamp"),
-                left_edge_epoch_microseconds
-                .cast(pl.Datetime("us"))
-                .alias("base_interval_start_timestamp"),
-                pl.col(bin_index_column).alias(
-                    "base_interval_index_before_anchor"
+                right_edge_epoch_microseconds.cast(pl.Datetime("us")).alias(
+                    "state_timestamp"
                 ),
+                left_edge_epoch_microseconds.cast(pl.Datetime("us")).alias(
+                    "base_interval_start_timestamp"
+                ),
+                pl.col(bin_index_column).alias("base_interval_index_before_anchor"),
                 pl.lit(True).alias("contains_observed_transactions"),
                 pl.lit(False).alias("is_evaluation_endpoint_marker"),
             )
@@ -673,7 +668,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
         detection endpoints; it is the explicit separation boundary between the
         two trajectories.
         """
-        detection_horizon_seconds = self._require_duration_multiple(
+        self._require_duration_multiple(
             detection_horizon,
             quantum_seconds=self._base_interval_seconds,
             parameter_name="detection_horizon",
@@ -683,8 +678,8 @@ class PolarsDetectionTrajectoryFeatureEngine:
             quantum_seconds=self._base_interval_seconds,
             parameter_name="historical_evaluation_interval",
         )
-        historical_interval_microseconds = int(
-            round(historical_interval_seconds * 1_000_000)
+        historical_interval_microseconds = round(
+            historical_interval_seconds * 1_000_000
         )
 
         finite_durations: list[tuple[str, str, float]] = []
@@ -703,9 +698,9 @@ class PolarsDetectionTrajectoryFeatureEngine:
         if not requires_all_history and not finite_durations:
             raise ValueError("at least one historical window is required")
 
-        first_bin = self._bins.group_by(
-            [self.entity_column, self.channel_column]
-        ).agg(pl.col("state_timestamp").min().alias("first_state_timestamp"))
+        first_bin = self._bins.group_by([self.entity_column, self.channel_column]).agg(
+            pl.col("state_timestamp").min().alias("first_state_timestamp")
+        )
         context = (
             self.anchors.join(
                 self._entity_channels(),
@@ -731,11 +726,10 @@ class PolarsDetectionTrajectoryFeatureEngine:
         ).dt.epoch("us")
         if requires_all_history:
             available_microseconds = (
-                detection_start_epoch
-                - pl.col("first_state_timestamp").dt.epoch("us")
+                detection_start_epoch - pl.col("first_state_timestamp").dt.epoch("us")
             ).clip(lower_bound=0)
-            complete_steps = (
-                available_microseconds // pl.lit(historical_interval_microseconds)
+            complete_steps = available_microseconds // pl.lit(
+                historical_interval_microseconds
             )
             lower = (
                 detection_start_epoch
@@ -746,9 +740,9 @@ class PolarsDetectionTrajectoryFeatureEngine:
                 finite_durations,
                 key=lambda item: item[2],
             )
-            lower = pl.col(
-                f"{self._PRIVATE_PREFIX}detection_start"
-            ).dt.offset_by(f"-{longest_duration}")
+            lower = pl.col(f"{self._PRIVATE_PREFIX}detection_start").dt.offset_by(
+                f"-{longest_duration}"
+            )
 
         return (
             context.with_columns(
@@ -770,9 +764,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
                 .dt.total_seconds()
                 .cast(pl.Int64)
                 .alias("seconds_before_detection_start"),
-                *self._calendar_periodicity_component_expressions(
-                    "state_timestamp"
-                ),
+                *self._calendar_periodicity_component_expressions("state_timestamp"),
             )
         )
 
@@ -962,10 +954,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
         interarrival_variance = (
             pl.when(interarrival_count > 1)
             .then(
-                (
-                    interarrival_sum_of_squares
-                    - interarrival_sum**2 / interarrival_count
-                )
+                (interarrival_sum_of_squares - interarrival_sum**2 / interarrival_count)
                 / (interarrival_count - 1)
             )
             .otherwise(None)
@@ -976,8 +965,8 @@ class PolarsDetectionTrajectoryFeatureEngine:
             quantum_seconds=self._base_interval_seconds,
             parameter_name="metric_window",
         )
-        possible_base_intervals = int(
-            round(metric_window_seconds / self._base_interval_seconds)
+        possible_base_intervals = round(
+            metric_window_seconds / self._base_interval_seconds
         )
         count_sum_of_squares = (
             pl.col("base_interval_transaction_count").cast(pl.Float64) ** 2
@@ -1001,17 +990,13 @@ class PolarsDetectionTrajectoryFeatureEngine:
             .dt.total_seconds()
             .cast(pl.Float64)
         )
-        decay_weight = (
-            -log(2.0) * age_seconds / float(decay_half_life_seconds)
-        ).exp()
+        decay_weight = (-log(2.0) * age_seconds / float(decay_half_life_seconds)).exp()
         squared_decay_weight = decay_weight**2
 
-        transaction_bin_count = pl.col(
-            "base_interval_transaction_count"
-        ).cast(pl.Float64)
-        decayed_transaction_weight_sum = (
-            transaction_bin_count * decay_weight
-        ).sum()
+        transaction_bin_count = pl.col("base_interval_transaction_count").cast(
+            pl.Float64
+        )
+        decayed_transaction_weight_sum = (transaction_bin_count * decay_weight).sum()
         decayed_transaction_weight_squared_sum = (
             transaction_bin_count * squared_decay_weight
         ).sum()
@@ -1019,12 +1004,10 @@ class PolarsDetectionTrajectoryFeatureEngine:
             pl.col("base_interval_transaction_amount_flow") * decay_weight
         ).sum()
         decayed_absolute_amount_flow = (
-            pl.col("base_interval_absolute_transaction_amount_flow")
-            * decay_weight
+            pl.col("base_interval_absolute_transaction_amount_flow") * decay_weight
         ).sum()
         decayed_amount_sum_of_squares = (
-            pl.col("base_interval_transaction_amount_sum_of_squares")
-            * decay_weight
+            pl.col("base_interval_transaction_amount_sum_of_squares") * decay_weight
         ).sum()
         decayed_amount_mean = self._safe_ratio(
             decayed_amount_flow,
@@ -1045,12 +1028,9 @@ class PolarsDetectionTrajectoryFeatureEngine:
             )
         )
         decayed_amount_variance = (
-            pl.when(
-                decayed_amount_variance_denominator > self.numerical_epsilon
-            )
+            pl.when(decayed_amount_variance_denominator > self.numerical_epsilon)
             .then(
-                decayed_amount_variance_numerator
-                / decayed_amount_variance_denominator
+                decayed_amount_variance_numerator / decayed_amount_variance_denominator
             )
             .otherwise(None)
         )
@@ -1059,12 +1039,10 @@ class PolarsDetectionTrajectoryFeatureEngine:
             decayed_transaction_weight_squared_sum,
         )
 
-        interarrival_bin_count = pl.col(
-            "base_interval_interarrival_count"
-        ).cast(pl.Float64)
-        decayed_interarrival_weight_sum = (
-            interarrival_bin_count * decay_weight
-        ).sum()
+        interarrival_bin_count = pl.col("base_interval_interarrival_count").cast(
+            pl.Float64
+        )
+        decayed_interarrival_weight_sum = (interarrival_bin_count * decay_weight).sum()
         decayed_interarrival_weight_squared_sum = (
             interarrival_bin_count * squared_decay_weight
         ).sum()
@@ -1072,8 +1050,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
             pl.col("base_interval_interarrival_sum_seconds") * decay_weight
         ).sum()
         decayed_interarrival_sum_of_squares = (
-            pl.col("base_interval_interarrival_sum_of_squares_seconds")
-            * decay_weight
+            pl.col("base_interval_interarrival_sum_of_squares_seconds") * decay_weight
         ).sum()
         decayed_interarrival_mean = self._safe_ratio(
             decayed_interarrival_sum,
@@ -1094,10 +1071,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
             )
         )
         decayed_interarrival_variance = (
-            pl.when(
-                decayed_interarrival_variance_denominator
-                > self.numerical_epsilon
-            )
+            pl.when(decayed_interarrival_variance_denominator > self.numerical_epsilon)
             .then(
                 decayed_interarrival_variance_numerator
                 / decayed_interarrival_variance_denominator
@@ -1123,9 +1097,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
             interarrival_mean.alias("interarrival_time_mean_seconds"),
             pl.col("base_interval_interarrival_median_seconds")
             .median()
-            .alias(
-                "interarrival_time_median_of_base_interval_medians_seconds"
-            ),
+            .alias("interarrival_time_median_of_base_interval_medians_seconds"),
             interarrival_variance.clip(lower_bound=0.0)
             .sqrt()
             .alias("interarrival_time_standard_deviation_seconds"),
@@ -1136,9 +1108,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
             pl.col("contains_observed_transactions")
             .sum()
             .alias("observed_base_interval_count"),
-            pl.lit(possible_base_intervals).alias(
-                "possible_base_interval_count"
-            ),
+            pl.lit(possible_base_intervals).alias("possible_base_interval_count"),
             decayed_transaction_weight_sum.alias("decayed_transaction_count"),
             decayed_amount_flow.alias("decayed_transaction_amount_flow"),
             decayed_absolute_amount_flow.alias(
@@ -1151,9 +1121,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
             decayed_transaction_effective_sample_size.alias(
                 "decayed_transaction_effective_sample_size"
             ),
-            decayed_interarrival_mean.alias(
-                "decayed_interarrival_time_mean_seconds"
-            ),
+            decayed_interarrival_mean.alias("decayed_interarrival_time_mean_seconds"),
             decayed_interarrival_variance.clip(lower_bound=0.0)
             .sqrt()
             .alias("decayed_interarrival_time_standard_deviation_seconds"),
@@ -1214,10 +1182,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
                     pl.col("is_evaluation_endpoint_marker")
                     .last()
                     .alias(f"{self._PRIVATE_PREFIX}is_requested_endpoint"),
-                    pl.col("endpoint_role")
-                    .drop_nulls()
-                    .last()
-                    .alias("endpoint_role"),
+                    pl.col("endpoint_role").drop_nulls().last().alias("endpoint_role"),
                     pl.col("seconds_before_anchor")
                     .drop_nulls()
                     .last()
@@ -1227,10 +1192,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
                     .last()
                     .alias("seconds_before_detection_start"),
                     *[
-                        pl.col(component)
-                        .drop_nulls()
-                        .last()
-                        .alias(component)
+                        pl.col(component).drop_nulls().last().alias(component)
                         for component in self._PERIODICITY_COMPONENTS
                     ],
                     pl.col(self.event_anchor_timestamp_column)
@@ -1247,9 +1209,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
                 .drop(f"{self._PRIVATE_PREFIX}is_requested_endpoint")
                 .with_columns(
                     pl.lit(metric_window).alias("metric_window"),
-                    pl.lit(float(half_life_seconds)).alias(
-                        "decay_half_life_seconds"
-                    ),
+                    pl.lit(float(half_life_seconds)).alias("decay_half_life_seconds"),
                     self._safe_ratio(
                         pl.col("transaction_amount_standard_deviation"),
                         pl.col("transaction_amount_mean").abs(),
@@ -1292,10 +1252,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
             decay_half_lives=decay_half_lives,
         ).with_columns(
             (
-                (
-                    horizon_seconds
-                    - pl.col("seconds_before_anchor").cast(pl.Float64)
-                )
+                (horizon_seconds - pl.col("seconds_before_anchor").cast(pl.Float64))
                 / self._base_interval_seconds
             )
             .round(0)
@@ -1621,9 +1578,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
         token = self._safe_token(history_name)
         count_column = f"historical_profile__{token}__{metric}__count"
         sum_column = f"historical_profile__{token}__{metric}__sum"
-        sumsq_column = (
-            f"historical_profile__{token}__{metric}__sum_of_squares"
-        )
+        sumsq_column = f"historical_profile__{token}__{metric}__sum_of_squares"
         return (
             expanded.with_columns(
                 pl.col(count_column).fill_null(0).alias("historical_state_count"),
@@ -1888,8 +1843,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
                 variance = (
                     pl.when(has_support)
                     .then(
-                        pl.col(f"{prefix}__weighted_sum_of_squares")
-                        / sum_of_weights
+                        pl.col(f"{prefix}__weighted_sum_of_squares") / sum_of_weights
                         - pl.col(mean_name) ** 2
                     )
                     .otherwise(None)
@@ -1918,9 +1872,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
                             pl.col(standard_deviation_name).abs()
                             <= self.numerical_epsilon
                         )
-                    ).alias(
-                        f"historical_reference__{token}__is_degenerate__{metric}"
-                    )
+                    ).alias(f"historical_reference__{token}__is_degenerate__{metric}")
                 )
         reference = reference.with_columns(*degeneracy_expressions)
 

@@ -61,7 +61,9 @@ def _periodic_bin_table() -> pl.LazyFrame:
     anchor = datetime(2025, 1, 2, 0, 0)
     interval = timedelta(minutes=30)
     total_points = 36  # two 6h historical blocks plus one 6h detection block.
-    timestamps = [anchor - interval * (total_points - index - 1) for index in range(total_points)]
+    timestamps = [
+        anchor - interval * (total_points - index - 1) for index in range(total_points)
+    ]
     phase = np.arange(total_points, dtype=float)
     counts = 5.0 + 4.0 * np.sin(2.0 * np.pi * phase / 4.0)  # known 2h period.
     return pl.DataFrame(
@@ -120,10 +122,15 @@ def test_scientific_coarsening_stays_relative_to_unsnapped_anchor() -> None:
             "base_interval_absolute_transaction_amount_flow": [1.0] * 5,
         }
     ).lazy()
-    coarsened = ScientificSequenceFeatureEngine(
-        bins,
-        optional_label_column="final_outcome",
-    )._coarsened_bins("10m").collect().sort("state_timestamp")
+    coarsened = (
+        ScientificSequenceFeatureEngine(
+            bins,
+            optional_label_column="final_outcome",
+        )
+        ._coarsened_bins("10m")
+        .collect()
+        .sort("state_timestamp")
+    )
 
     assert coarsened["state_timestamp"].to_list() == [
         anchor - timedelta(minutes=20),

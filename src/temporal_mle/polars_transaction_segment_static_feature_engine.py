@@ -43,7 +43,12 @@ class PolarsTransactionSegmentStaticFeatureEngine:
         self.numerical_epsilon = float(numerical_epsilon)
         self._require_columns(
             transactions,
-            [entity_column, transaction_timestamp_column, transaction_amount_column, channel_column],
+            [
+                entity_column,
+                transaction_timestamp_column,
+                transaction_amount_column,
+                channel_column,
+            ],
         )
         self._require_columns(
             segment_metadata,
@@ -65,7 +70,9 @@ class PolarsTransactionSegmentStaticFeatureEngine:
     def _safe_ratio(self, numerator: pl.Expr, denominator: pl.Expr) -> pl.Expr:
         """Return a signed ratio only when the denominator is materially nonzero."""
         return (
-            pl.when(denominator.is_not_null() & (denominator.abs() > self.numerical_epsilon))
+            pl.when(
+                denominator.is_not_null() & (denominator.abs() > self.numerical_epsilon)
+            )
             .then(numerator / denominator)
             .otherwise(None)
         )
@@ -76,17 +83,14 @@ class PolarsTransactionSegmentStaticFeatureEngine:
             self.event_anchor_timestamp_column,
             *self.segment_context_columns,
         ]
-        return (
-            self.transactions.join(
-                self.segment_metadata.select(segment_columns),
-                on=self.entity_column,
-                how="inner",
-                validate="m:1",
-            )
-            .filter(
-                pl.col(self.transaction_timestamp_column)
-                <= pl.col(self.event_anchor_timestamp_column)
-            )
+        return self.transactions.join(
+            self.segment_metadata.select(segment_columns),
+            on=self.entity_column,
+            how="inner",
+            validate="m:1",
+        ).filter(
+            pl.col(self.transaction_timestamp_column)
+            <= pl.col(self.event_anchor_timestamp_column)
         )
 
     def _ordered_events(self, *, include_channel: bool) -> pl.LazyFrame:
@@ -117,12 +121,13 @@ class PolarsTransactionSegmentStaticFeatureEngine:
             pl.len().alias("transaction_count"),
             timestamp.min().alias("segment_start_timestamp"),
             timestamp.max().alias("segment_end_timestamp"),
-            timestamp.sort().tail(2).first().alias(
-                "previous_transaction_timestamp_at_event_anchor"
-            ),
-            pl.col("activity_interval_start_timestamp").n_unique().alias(
-                "active_base_interval_count"
-            ),
+            timestamp.sort()
+            .tail(2)
+            .first()
+            .alias("previous_transaction_timestamp_at_event_anchor"),
+            pl.col("activity_interval_start_timestamp")
+            .n_unique()
+            .alias("active_base_interval_count"),
             timestamp.dt.date().n_unique().alias("active_calendar_day_count"),
             pl.col(self.channel_column).n_unique().alias("observed_channel_count"),
             amount.sum().alias("transaction_amount_flow"),
@@ -152,16 +157,20 @@ class PolarsTransactionSegmentStaticFeatureEngine:
 
     def _derive_features(self, summary: pl.LazyFrame) -> pl.LazyFrame:
         span_seconds = (
-            pl.col("segment_end_timestamp") - pl.col("segment_start_timestamp")
-        ).dt.total_seconds().cast(pl.Float64)
+            (pl.col("segment_end_timestamp") - pl.col("segment_start_timestamp"))
+            .dt.total_seconds()
+            .cast(pl.Float64)
+        )
         previous_timestamp = (
             pl.when(pl.col("transaction_count") >= 2)
             .then(pl.col("previous_transaction_timestamp_at_event_anchor"))
             .otherwise(pl.lit(None, dtype=pl.Datetime("us")))
         )
         previous_gap = (
-            pl.col(self.event_anchor_timestamp_column) - previous_timestamp
-        ).dt.total_seconds().cast(pl.Int64)
+            (pl.col(self.event_anchor_timestamp_column) - previous_timestamp)
+            .dt.total_seconds()
+            .cast(pl.Int64)
+        )
         return summary.with_columns(
             previous_timestamp.alias("previous_transaction_timestamp_at_event_anchor"),
             span_seconds.alias("segment_duration_seconds"),

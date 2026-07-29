@@ -26,7 +26,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-
 EntityIdentifier = int | str
 
 
@@ -115,9 +114,11 @@ class TransactionSegmentMetadataContract(ContractModel):
     alert_generation_lag_seconds: int | None = None
 
     @model_validator(mode="after")
-    def validate_temporal_order(self) -> "TransactionSegmentMetadataContract":
+    def validate_temporal_order(self) -> TransactionSegmentMetadataContract:
         if self.segment_start_timestamp > self.event_anchor_timestamp:
-            raise ValueError("segment_start_timestamp cannot exceed event_anchor_timestamp")
+            raise ValueError(
+                "segment_start_timestamp cannot exceed event_anchor_timestamp"
+            )
         if (
             self.previous_transaction_timestamp_at_anchor is not None
             and self.previous_transaction_timestamp_at_anchor
@@ -155,15 +156,23 @@ class DetectionTrajectoryPolicyContract(ContractModel):
 
     @staticmethod
     def _duration_seconds(value: str) -> float:
-        units = (("ms", 1e-3), ("us", 1e-6), ("ns", 1e-9), ("s", 1.0),
-                 ("m", 60.0), ("h", 3_600.0), ("d", 86_400.0), ("w", 604_800.0))
+        units = (
+            ("ms", 1e-3),
+            ("us", 1e-6),
+            ("ns", 1e-9),
+            ("s", 1.0),
+            ("m", 60.0),
+            ("h", 3_600.0),
+            ("d", 86_400.0),
+            ("w", 604_800.0),
+        )
         for suffix, multiplier in units:
             if value.endswith(suffix):
-                return float(value[:-len(suffix)]) * multiplier
+                return float(value[: -len(suffix)]) * multiplier
         raise ValueError(f"unsupported fixed duration: {value}")
 
     @model_validator(mode="after")
-    def validate_temporal_grid(self) -> "DetectionTrajectoryPolicyContract":
+    def validate_temporal_grid(self) -> DetectionTrajectoryPolicyContract:
         base = self._duration_seconds(self.base_interval)
         horizon = self._duration_seconds(self.detection_horizon)
         historical_interval = self._duration_seconds(
@@ -172,7 +181,9 @@ class DetectionTrajectoryPolicyContract(ContractModel):
         if base < 60 or 3_600 % base != 0:
             raise ValueError("base_interval must be >=1m and divide one hour")
         if horizon <= 0 or horizon % base != 0:
-            raise ValueError("detection_horizon must be a positive base-interval multiple")
+            raise ValueError(
+                "detection_horizon must be a positive base-interval multiple"
+            )
         if not self.metric_windows:
             raise ValueError("metric_windows cannot be empty")
         for window in self.metric_windows:
@@ -227,12 +238,18 @@ class HistoricalPeriodicityPolicyContract(ContractModel):
     )
 
     @model_validator(mode="after")
-    def validate_components(self) -> "HistoricalPeriodicityPolicyContract":
+    def validate_components(self) -> HistoricalPeriodicityPolicyContract:
         allowed = {
-            "subhour_slot", "hour_of_day", "weekday",
-            "ordinal_week_of_month", "week_of_year", "month_of_year",
+            "subhour_slot",
+            "hour_of_day",
+            "weekday",
+            "ordinal_week_of_month",
+            "week_of_year",
+            "month_of_year",
         }
-        unknown = (set(self.component_weights) | set(self.component_bandwidths)) - allowed
+        unknown = (
+            set(self.component_weights) | set(self.component_bandwidths)
+        ) - allowed
         if unknown:
             raise ValueError(f"unsupported periodicity components: {sorted(unknown)}")
         if any(value < 0 for value in self.component_weights.values()):
@@ -255,7 +272,7 @@ class LabelAvailabilityPolicyContract(ContractModel):
     random_seed: int = 42
 
     @model_validator(mode="after")
-    def validate_ranges(self) -> "LabelAvailabilityPolicyContract":
+    def validate_ranges(self) -> LabelAvailabilityPolicyContract:
         if self.reported_maximum_delay_days < self.reported_minimum_delay_days:
             raise ValueError("reported delay maximum must be >= minimum")
         if self.dismissed_maximum_delay_days < self.dismissed_minimum_delay_days:
@@ -275,7 +292,7 @@ class LabelEventContract(ContractModel):
     label_delay_is_simulated: bool = True
 
     @model_validator(mode="after")
-    def validate_availability_order(self) -> "LabelEventContract":
+    def validate_availability_order(self) -> LabelEventContract:
         if (
             self.alert_raised_timestamp is not None
             and self.label_available_timestamp < self.alert_raised_timestamp
@@ -297,13 +314,21 @@ class EvaluationSnapshotContract(ContractModel):
     label_value: FinalOutcome | None = None
 
     @model_validator(mode="after")
-    def validate_label_visibility(self) -> "EvaluationSnapshotContract":
-        if self.supervision_state is SupervisionState.PENDING and self.label_value is not None:
+    def validate_label_visibility(self) -> EvaluationSnapshotContract:
+        if (
+            self.supervision_state is SupervisionState.PENDING
+            and self.label_value is not None
+        ):
             raise ValueError("pending evaluation snapshots must not expose a label")
-        if self.supervision_state is SupervisionState.OBSERVED and self.label_value is None:
+        if (
+            self.supervision_state is SupervisionState.OBSERVED
+            and self.label_value is None
+        ):
             raise ValueError("observed evaluation snapshots require label_value")
         if self.evaluation_timestamp > self.event_anchor_timestamp:
-            raise ValueError("evaluation_timestamp cannot exceed event_anchor_timestamp")
+            raise ValueError(
+                "evaluation_timestamp cannot exceed event_anchor_timestamp"
+            )
         return self
 
 
@@ -320,7 +345,7 @@ class FeatureSnapshotContract(ContractModel):
     created_timestamp: datetime | None = None
 
     @model_validator(mode="after")
-    def validate_feature_clock(self) -> "FeatureSnapshotContract":
+    def validate_feature_clock(self) -> FeatureSnapshotContract:
         if (
             self.event_anchor_timestamp is not None
             and self.evaluation_timestamp > self.event_anchor_timestamp
@@ -332,9 +357,7 @@ class FeatureSnapshotContract(ContractModel):
             self.created_timestamp is not None
             and self.created_timestamp < self.evaluation_timestamp
         ):
-            raise ValueError(
-                "created_timestamp cannot precede evaluation_timestamp"
-            )
+            raise ValueError("created_timestamp cannot precede evaluation_timestamp")
         return self
 
 
@@ -354,16 +377,13 @@ class PredictionEventContract(ContractModel):
     feature_schema_version: str = Field(min_length=1)
 
     @model_validator(mode="after")
-    def validate_prediction_integrity(self) -> "PredictionEventContract":
+    def validate_prediction_integrity(self) -> PredictionEventContract:
         if self.prediction_timestamp < self.evaluation_timestamp:
-            raise ValueError(
-                "prediction_timestamp cannot precede evaluation_timestamp"
-            )
+            raise ValueError("prediction_timestamp cannot precede evaluation_timestamp")
         expected_positive = self.fraud_probability >= self.decision_threshold
         if self.predicted_positive is not expected_positive:
             raise ValueError(
-                "predicted_positive must equal "
-                "fraud_probability >= decision_threshold"
+                "predicted_positive must equal fraud_probability >= decision_threshold"
             )
         return self
 
@@ -380,7 +400,7 @@ class RealtimeEntityStateContract(ContractModel):
     label_available_timestamp: datetime | None = None
 
     @model_validator(mode="after")
-    def validate_supervision_state(self) -> "RealtimeEntityStateContract":
+    def validate_supervision_state(self) -> RealtimeEntityStateContract:
         if (
             self.supervision_state is SupervisionState.OBSERVED
             and self.label_available_timestamp is None
@@ -420,11 +440,9 @@ class HistoricalBatchManifestContract(ContractModel):
     checksum: str | None = None
 
     @model_validator(mode="after")
-    def validate_batch_interval(self) -> "HistoricalBatchManifestContract":
+    def validate_batch_interval(self) -> HistoricalBatchManifestContract:
         if self.completed_timestamp < self.started_timestamp:
-            raise ValueError(
-                "completed_timestamp cannot precede started_timestamp"
-            )
+            raise ValueError("completed_timestamp cannot precede started_timestamp")
         return self
 
 

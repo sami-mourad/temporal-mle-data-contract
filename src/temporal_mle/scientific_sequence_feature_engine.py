@@ -19,7 +19,7 @@ seven-day historical sequences sampled at the same interval.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from math import exp, log, pi
+from math import log, pi
 from typing import Any, Literal
 
 import numpy as np
@@ -54,7 +54,9 @@ class ScientificSequenceFeatureEngine:
         self.entity_column = entity_column
         self.event_anchor_timestamp_column = event_anchor_timestamp_column
         self.optional_label_column = optional_label_column
-        self._optional_label_columns = (optional_label_column,) if optional_label_column else ()
+        self._optional_label_columns = (
+            (optional_label_column,) if optional_label_column else ()
+        )
         self.channel_column = channel_column
         self.state_timestamp_column = state_timestamp_column
         self.anchor_context_columns = tuple(anchor_context_columns)
@@ -99,11 +101,7 @@ class ScientificSequenceFeatureEngine:
     @staticmethod
     def _safe_token(value: str) -> str:
         return (
-            value.strip()
-            .lower()
-            .replace(" ", "_")
-            .replace("-", "_")
-            .replace("/", "_")
+            value.strip().lower().replace(" ", "_").replace("-", "_").replace("/", "_")
         )
 
     @staticmethod
@@ -179,13 +177,9 @@ class ScientificSequenceFeatureEngine:
         mean_power = float(np.nanmean(power))
         return {
             "peak_power": peak_power,
-            "peak_period_seconds": float(
-                2.0 * pi / angular_frequencies[peak_index]
-            ),
+            "peak_period_seconds": float(2.0 * pi / angular_frequencies[peak_index]),
             "mean_power": mean_power,
-            "peak_to_mean_power_ratio": float(
-                peak_power / max(abs(mean_power), 1e-12)
-            ),
+            "peak_to_mean_power_ratio": float(peak_power / max(abs(mean_power), 1e-12)),
         }
 
     @staticmethod
@@ -233,9 +227,7 @@ class ScientificSequenceFeatureEngine:
             "peak_power": peak_power,
             "peak_period_seconds": float(selected_periods[peak_index]),
             "mean_power": mean_power,
-            "peak_to_mean_power_ratio": float(
-                peak_power / max(abs(mean_power), 1e-12)
-            ),
+            "peak_to_mean_power_ratio": float(peak_power / max(abs(mean_power), 1e-12)),
         }
 
     def _coarsened_bins(self, sequence_interval: str) -> pl.LazyFrame:
@@ -290,9 +282,7 @@ class ScientificSequenceFeatureEngine:
             .with_columns(
                 (
                     pl.col(self.event_anchor_timestamp_column)
-                    - pl.duration(
-                        seconds=pl.col(slot_column) * interval_seconds_int
-                    )
+                    - pl.duration(seconds=pl.col(slot_column) * interval_seconds_int)
                 ).alias(self.state_timestamp_column)
             )
             .drop(slot_column)
@@ -309,14 +299,14 @@ class ScientificSequenceFeatureEngine:
         interval_seconds: float,
     ) -> np.ndarray:
         """Place sparse right-edge bin values on a complete regular block grid."""
-        length = int(round((block_end_seconds - block_start_seconds) / interval_seconds))
+        length = round((block_end_seconds - block_start_seconds) / interval_seconds)
         output = np.zeros(length, dtype=float)
         if length <= 0:
             return output
         for timestamp, value in zip(timestamps_seconds, values, strict=False):
             if not (block_start_seconds < timestamp <= block_end_seconds):
                 continue
-            index = int(round((timestamp - block_start_seconds) / interval_seconds)) - 1
+            index = round((timestamp - block_start_seconds) / interval_seconds) - 1
             if 0 <= index < length and np.isfinite(value):
                 output[index] += float(value)
         return output
@@ -348,7 +338,9 @@ class ScientificSequenceFeatureEngine:
                 maximum_period_seconds=spectral_maximum_period_seconds,
                 frequency_count=lomb_frequency_count,
             )
-            metrics.update({f"lomb_scargle_{name}": value for name, value in lomb.items()})
+            metrics.update(
+                {f"lomb_scargle_{name}": value for name, value in lomb.items()}
+            )
         if spectral_method in {"welch", "both"}:
             welch_metrics = self._welch_summary(
                 values,
@@ -356,7 +348,9 @@ class ScientificSequenceFeatureEngine:
                 minimum_period_seconds=spectral_minimum_period_seconds,
                 maximum_period_seconds=spectral_maximum_period_seconds,
             )
-            metrics.update({f"welch_{name}": value for name, value in welch_metrics.items()})
+            metrics.update(
+                {f"welch_{name}": value for name, value in welch_metrics.items()}
+            )
         return metrics
 
     def build(
@@ -372,9 +366,7 @@ class ScientificSequenceFeatureEngine:
         ),
         sample_entropy_embedding_dimension: int = 2,
         sample_entropy_tolerance_ratio: float = 0.2,
-        spectral_method: Literal["lomb_scargle", "welch", "both"] = (
-            "lomb_scargle"
-        ),
+        spectral_method: Literal["lomb_scargle", "welch", "both"] = ("lomb_scargle"),
         spectral_minimum_period: str = "30m",
         spectral_maximum_period: str = "3d",
         lomb_frequency_count: int = 256,
@@ -405,9 +397,7 @@ class ScientificSequenceFeatureEngine:
                 "spectral_minimum_period must be at least twice sequence_interval"
             )
         if maximum_period_seconds > horizon_seconds:
-            raise ValueError(
-                "spectral_maximum_period cannot exceed detection_horizon"
-            )
+            raise ValueError("spectral_maximum_period cannot exceed detection_horizon")
 
         lower_history_seconds = horizon_seconds * (historical_block_count + 1)
         coarsened = self._coarsened_bins(sequence_interval).filter(
@@ -431,23 +421,24 @@ class ScientificSequenceFeatureEngine:
                 .dt.epoch("s")
                 .cast(pl.Float64)
                 .alias("sequence_timestamps_seconds"),
-                *[
-                    pl.col(signal).cast(pl.Float64).alias(signal)
-                    for signal in signals
-                ],
+                *[pl.col(signal).cast(pl.Float64).alias(signal) for signal in signals],
             )
             .collect()
         )
 
         output_rows: list[dict[str, Any]] = []
         for record in collected.iter_rows(named=True):
-            anchor_seconds = float(record[self.event_anchor_timestamp_column].timestamp())
+            anchor_seconds = float(
+                record[self.event_anchor_timestamp_column].timestamp()
+            )
             detection_start = anchor_seconds - horizon_seconds
             timestamps = np.asarray(record["sequence_timestamps_seconds"], dtype=float)
             row: dict[str, Any] = {
                 self.entity_column: record[self.entity_column],
                 self.channel_column: record[self.channel_column],
-                self.event_anchor_timestamp_column: record[self.event_anchor_timestamp_column],
+                self.event_anchor_timestamp_column: record[
+                    self.event_anchor_timestamp_column
+                ],
                 "advanced_sequence_interval": sequence_interval,
                 "advanced_detection_horizon": detection_horizon,
                 "advanced_historical_block_count": historical_block_count,
@@ -501,12 +492,8 @@ class ScientificSequenceFeatureEngine:
                             ),
                             spectral_method=spectral_method,
                             sampling_interval_seconds=interval_seconds,
-                            spectral_minimum_period_seconds=(
-                                minimum_period_seconds
-                            ),
-                            spectral_maximum_period_seconds=(
-                                maximum_period_seconds
-                            ),
+                            spectral_minimum_period_seconds=(minimum_period_seconds),
+                            spectral_maximum_period_seconds=(maximum_period_seconds),
                             lomb_frequency_count=lomb_frequency_count,
                         )
                     )
@@ -518,9 +505,7 @@ class ScientificSequenceFeatureEngine:
                         [metrics[metric_name] for metrics in historical_metrics],
                         dtype=float,
                     )
-                    finite_history = historical_values[
-                        np.isfinite(historical_values)
-                    ]
+                    finite_history = historical_values[np.isfinite(historical_values)]
                     baseline_mean = (
                         float(np.mean(finite_history))
                         if finite_history.size
@@ -553,7 +538,10 @@ class ScientificSequenceFeatureEngine:
                     # positive epsilon-stabilised log shift is explicit.
                     row[f"{prefix}__logarithmic_shift"] = (
                         float(
-                            log(max(float(detection_value), 0.0) + self.numerical_epsilon)
+                            log(
+                                max(float(detection_value), 0.0)
+                                + self.numerical_epsilon
+                            )
                             - log(max(baseline_mean, 0.0) + self.numerical_epsilon)
                         )
                         if np.isfinite(detection_value) and np.isfinite(baseline_mean)
