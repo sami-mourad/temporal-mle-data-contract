@@ -19,7 +19,8 @@ def write_synthaml_smoke_fixture(
     *,
     entity_count: int = 16,
     reported_entity_count: int = 8,
-    anchor: datetime = datetime(2025, 1, 15, 12, 0),
+    stagger: bool = False,
+    anchor: datetime = datetime(2025, 1, 15, 12, 0),  # noqa: DTZ001 - v3.1 source CSV stores UTC without an offset
 ) -> tuple[Path, Path]:
     if entity_count < 8:
         raise ValueError("entity_count must be at least eight")
@@ -54,7 +55,10 @@ def write_synthaml_smoke_fixture(
         writer.writeheader()
         for entity_id in range(1, entity_count + 1):
             transaction_count = 72 + (entity_id % 5) * 6
-            start = anchor - timedelta(hours=transaction_count - 1)
+            # Interleave the two synthetic classes in pairs so an entire clock
+            # group can be held out without selecting a cut by class.
+            slot = (entity_id - 1) % reported_entity_count if stagger else 0
+            start = anchor - timedelta(hours=transaction_count - 1 + 2 * slot)
             for position in range(transaction_count):
                 timestamp = start + timedelta(hours=position)
                 entry = "credit" if (position + entity_id) % 2 == 0 else "debit"
@@ -89,8 +93,11 @@ def write_synthaml_smoke_fixture(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-directory", type=Path, required=True)
+    parser.add_argument("--stagger", action="store_true")
     args = parser.parse_args()
-    alerts, transactions = write_synthaml_smoke_fixture(args.output_directory)
+    alerts, transactions = write_synthaml_smoke_fixture(
+        args.output_directory, stagger=args.stagger
+    )
     print(f"alerts: {alerts}")
     print(f"transactions: {transactions}")
 

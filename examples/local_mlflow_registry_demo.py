@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
 from temporal_mle.platform_integration import MLflowLocalRegistryTrainer
+from temporal_mle.platform_integration.evidence import utc_instant
 
 
 def run_demo(
@@ -16,6 +18,7 @@ def run_demo(
     output_directory: Path,
     feature_columns: tuple[str, ...],
     target_column: str,
+    label_maturity_cutoff: datetime,
     feature_schema_version: str,
     feature_service_name: str,
 ) -> Path:
@@ -32,7 +35,7 @@ def run_demo(
         feature_schema_version=feature_schema_version,
         feature_service_name=feature_service_name,
         output_directory=output_directory / "release",
-        promote_to_champion=True,
+        label_maturity_cutoff=label_maturity_cutoff,
     )
     return result.release_manifest_path
 
@@ -43,6 +46,7 @@ def main() -> None:
     parser.add_argument("--output-directory", type=Path, required=True)
     parser.add_argument("--feature", action="append", dest="features", required=True)
     parser.add_argument("--target", required=True)
+    parser.add_argument("--maturity-cutoff", type=utc_instant, required=True)
     parser.add_argument("--feature-schema-version", default="v3_1")
     parser.add_argument(
         "--feature-service-name",
@@ -54,6 +58,7 @@ def main() -> None:
         output_directory=args.output_directory,
         feature_columns=tuple(args.features),
         target_column=args.target,
+        label_maturity_cutoff=args.maturity_cutoff,
         feature_schema_version=args.feature_schema_version,
         feature_service_name=args.feature_service_name,
     )

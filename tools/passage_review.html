@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<title>Passage review · PLOS ONE</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4ee;color:#1a343e;font:16px/1.6 system-ui,sans-serif}
+main{max-width:850px;margin:auto;padding:25px 18px}header,nav,.controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+header{font-size:13px;font-weight:bold;letter-spacing:.06em;text-transform:uppercase}progress{width:100%;height:7px;accent-color:#096358}
+article{margin:16px 0;padding:clamp(16px,4vw,32px);background:white;border:1px solid #d6dfdb;border-radius:14px}
+h1,h2{font-family:Georgia,serif;line-height:1.18;margin:.4em 0 .65em}h1{font-size:clamp(32px,5vw,44px)}h2{font-size:clamp(24px,4vw,32px)}
+a,summary{color:#08605b}summary{cursor:pointer;font-weight:600}li{margin:.45em 0}small,details{font-size:14px;color:#435963}
+button,input,select{font:inherit;color:inherit;border:1px solid #a2b6b5;border-radius:7px;background:#fff;padding:9px 15px;max-width:100%}
+button{cursor:pointer;font-weight:600}button:hover:enabled{background:#eef6ef}button.primary{background:#096358;color:white;border-color:#096358}
+button.primary:hover:enabled{background:#084f4c}button:disabled{opacity:.52;cursor:default}
+:focus-visible{outline:3px solid #c26b1c;outline-offset:2px}
+textarea{font:18px/1.6 Georgia,serif;color:#17303c;background:#fcfcf9;resize:vertical;display:block;width:100%;height:240px;min-height:130px;border:1px solid #becfca;padding:14px;border-radius:6px;margin:.8em 0}
+textarea::selection{background:#b4e6d4;color:#103a37}.controls{justify-content:flex-start;margin-top:14px}
+#selection{padding:10px 14px;background:#eaf4ee;overflow-wrap:anywhere;font-size:15px;min-height:46px;border-radius:7px}
+#credits{border-top:1px solid #bdcecc;padding:12px 0}#credits a{overflow-wrap:anywhere}#search{flex:auto;min-width:150px}
+#reviewList button{font-size:14px;font-weight:500;text-align:left;overflow-wrap:anywhere}#reviewList{padding-left:2em}
+</style>
+</head>
+<body>
+<main>
+<header><span>Passage review</span><span id="count"></span></header>
+<progress id="progress" aria-label="Answers saved"></progress>
+<noscript>This local form needs JavaScript enabled.</noscript>
+<article id="intro">
+<h1>Find the supporting words.</h1>
+<p>Read one passage at a time. Use only the paragraph shown. Select the shortest exact text that answers the question, including any necessary units. If the same words occur more than once, choose the occurrence that supports the answer.</p>
+<ul>
+<li>Choose <b>Absent</b> when the passage gives no answer.</li>
+<li>Choose <b>Unsure</b> when the meaning or formatting is unclear. Equations can lose formatting in plain text.</li>
+</ul>
+<p>Participation is voluntary. This page records each choice, its location and the time spent on the question while this tab is visible. Answers stay in memory until you download them. Closing or reloading erases progress. No account or upload is needed.</p>
+<button id="start" class="primary">Begin review</button>
+</article>
+<article id="question" hidden>
+<small id="position"></small>
+<h2 id="prompt" tabindex="-1"></h2>
+<label for="passage">Select the answer in this passage. You can use Shift and the arrow keys.</label>
+<textarea id="passage" readonly spellcheck="false"></textarea>
+<div id="selection" role="status"></div>
+<details><summary>Find exact text or another occurrence</summary>
+<div class="controls"><input id="search" aria-label="Exact text to find" autocomplete="off" spellcheck="false"><button id="find">Find next</button></div>
+</details>
+<div class="controls">
+<button id="span" class="primary" disabled>Use selection</button>
+<button id="absent">Absent</button><button id="unsure">Unsure</button>
+</div>
+<p><small id="recorded"></small></p>
+<nav><button id="back">Previous</button><button id="summary">Review answers</button></nav>
+</article>
+<article id="overview" hidden>
+<h2 tabindex="-1" id="reviewHeading">Review your answers</h2>
+<p id="completion"></p>
+<div class="controls"><button id="continue" class="primary">Next unanswered</button><button id="save" class="primary">Download response</button></div>
+<ol id="reviewList"></ol>
+</article>
+<details id="credits"><summary>Sources and permissions</summary>
+<p>PLOS ONE excerpts under <a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer noopener" target="_blank">CC BY 4.0</a>. Inline text was joined and whitespace normalized. These optional links open external sites. Complete the review using the passages alone.</p>
+<ul id="sources"></ul></details>
+</main>
+<script type="application/json" id="data">@@PACKET@@</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const {packet, items, sources} = JSON.parse(el("data").textContent);
+const total = items.length, response = Array(total).fill(null), elapsed = Array(total).fill(0);
+const text = el("passage");
+const count = s => Array.from(s).length;
+let current = -1, since = null;
+for (const source of sources) {
+  const item = document.createElement("li"), link = document.createElement("a");
+  link.href = "https://doi.org/" + source.doi;
+  link.rel = "noopener noreferrer";
+  link.target = "_blank";
+  link.textContent = source.title;
+  item.append(source.authors + " (" + source.year + "). ", link);
+  el("sources").append(item);
+}
+function progress() {
+  const done = response.filter(Boolean).length;
+  el("count").textContent = done + " of " + total + " answered";
+  el("progress").max = total;
+  el("progress").value = done;
+}
+function pause() {
+  if (since !== null && current >= 0) elapsed[current] += performance.now() - since;
+  since = null;
+}
+function resume() {
+  if (!document.hidden && since === null && current >= 0) since = performance.now();
+}
+document.addEventListener("visibilitychange", () => document.hidden ? pause() : resume());
+
+function selection() {
+  const a = text.selectionStart, b = text.selectionEnd;
+  const quote = text.value.slice(a,b);
+  const before = count(text.value.slice(0,a)), size = count(quote);
+  // A browser indexes UTF-16 units. Never accept a split surrogate pair.
+  if (!quote.trim() || before + size + count(text.value.slice(b)) !== count(text.value)) return null;
+  const start = items[current].offset + before;
+  return {quote, start, stop:start + size};
+}
+function preview() {
+  if (current < 0) return;
+  const selected = selection();
+  el("span").disabled = !selected;
+  let value = "No text selected.";
+  if (selected) {
+    const s = selected.quote, positions = [];
+    for (let p=text.value.indexOf(s); p>=0; p=text.value.indexOf(s,p+1)) positions.push(p);
+    value = "“" + s + "” · Occurrence " + (positions.indexOf(text.selectionStart)+1) + " of " + positions.length;
+  }
+  el("selection").textContent = value;
+}
+for (const event of ["select","keyup","mouseup","selectionchange","touchend"]) {
+  text.addEventListener(event, preview);
+}
+function highlight(a,b) {
+  text.focus();
+  text.setSelectionRange(a,b);
+  preview();
+}
+el("find").onclick = () => {
+  const s = el("search").value;
+  const from = selection()?.quote===s ? text.selectionStart+1 : 0;
+  let p = s.trim() ? text.value.indexOf(s,from) : -1;
+  if (p<0 && s.trim()) p = text.value.indexOf(s);
+  if (p<0) {
+    highlight(0,0);
+    el("selection").textContent="No exact match. Check spelling and capitalization.";
+    return;
+  }
+  highlight(p,p+s.length);
+};
+el("search").onkeydown = event => {if (event.key==="Enter") el("find").click();};
+
+function label(i) {
+  const answer=response[i], item=items[i];
+  if (!answer) return "Unanswered";
+  if (answer.choice!=="span") return answer.choice==="absent" ? "Absent" : "Unsure";
+  return "“" + Array.from(item.text).slice(answer.start-item.offset,answer.stop-item.offset).join("") + "”";
+}
+function show(i) {
+  pause();
+  current=i;
+  const item=items[i], answer=response[i];
+  el("intro").hidden=el("overview").hidden=true;
+  el("question").hidden=false;
+  el("position").textContent="Question " + (i+1) + " of " + total + " · " + item.doi;
+  el("prompt").textContent=item.prompt;
+  el("search").value="";
+  text.value=item.text;
+  text.scrollTop=0;
+  el("recorded").textContent=answer ? "Saved answer · " + label(i) + ". Choose again to replace it." : "Choosing an answer saves it and advances.";
+  el("back").disabled=i===0;
+  el("prompt").focus({preventScroll:true});
+  const units = pos => Array.from(item.text).slice(0,pos-item.offset).join("").length;
+  if (answer?.choice==="span") highlight(units(answer.start),units(answer.stop));
+  else text.setSelectionRange(0,0);
+  preview();
+  window.scrollTo(0,0);
+  resume();
+}
+function summary() {
+  pause();
+  current=-1;
+  el("question").hidden=true;
+  el("overview").hidden=false;
+  el("reviewList").replaceChildren();
+  const remaining=response.filter(x=>!x).length;
+  el("save").hidden=!!remaining;
+  el("continue").hidden=!remaining;
+  el("completion").textContent=remaining ? remaining+" unanswered. Select any question to revisit it." :
+    "All questions answered. Check your choices below. Download the JSON and share it only if you choose. It contains locations, choices and elapsed seconds.";
+  response.forEach((_,i)=>{
+    const row=document.createElement("li"), button=document.createElement("button");
+    button.textContent=items[i].prompt+" · "+label(i);
+    button.onclick=()=>show(i);
+    row.append(button);
+    el("reviewList").append(row);
+  });
+  el("reviewHeading").focus({preventScroll:true});
+  window.scrollTo(0,0);
+}
+function answer(choice) {
+  const pick=choice==="span"?selection():null;
+  if (current<0 || (choice==="span" && !pick)) return;
+  pause();
+  const seconds=elapsed[current]/1000;
+  if (!(seconds>0 && seconds<=86400)) {
+    el("selection").textContent="Timing unavailable. The review cannot be exported.";
+    return;
+  }
+  response[current]={id:items[current].id,choice,start:pick?.start??null,stop:pick?.stop??null,seconds};
+  progress();
+  const next=response.indexOf(null,current+1);
+  if (next<0) summary();
+  else show(next);
+}
+el("start").onclick=()=>show(0);
+el("back").onclick=()=>show(current-1);
+el("summary").onclick=summary;
+el("continue").onclick=()=>show(response.indexOf(null));
+for (const choice of ["span","absent","unsure"]) el(choice).onclick=()=>answer(choice);
+el("save").onclick=()=>{
+  if (current!==-1 || response.some(x=>!x)) return;
+  const data=JSON.stringify({study:"passage-response/v1",packet,answers:response});
+  const url=URL.createObjectURL(new Blob([data],{type:"application/json"}));
+  const link=document.createElement("a");
+  link.href=url;
+  link.download="passage-response.json";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),5000);
+};
+progress();
+</script>
+</body></html>

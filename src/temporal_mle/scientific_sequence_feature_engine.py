@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from math import log, pi
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 import polars as pl
@@ -30,7 +30,7 @@ from scipy.signal import lombscargle, welch
 class ScientificSequenceFeatureEngine:
     """Calculate detection-block and historical-block sequence statistics."""
 
-    _SUPPORTED_SIGNALS = {
+    _SUPPORTED_SIGNALS: ClassVar[dict[str, str]] = {
         "transaction_count": "base_interval_transaction_count",
         "transaction_amount_flow": "base_interval_transaction_amount_flow",
         "absolute_transaction_amount_flow": (

@@ -12,9 +12,61 @@ It does not accept raw transaction events and it does not calculate features.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from datetime import datetime
+import sqlite3
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
+from datetime import UTC, datetime
+from threading import Lock
 from typing import Any
+
+
+class _SQLiteClock:
+    """Keep the SQLite TIMESTAMP decoder compatible during concurrent Feast reads.
+
+    Feast 0.64 stores Unix seconds for naive UTC wall times, while IPython
+    registers an ISO-only converter for the same process-wide SQLite type.
+    Restore the caller's converter after the last concurrent reader leaves.
+    """
+
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.readers = 0
+        self.prior: Callable[[bytes], Any] | None = None
+
+    @staticmethod
+    def decode(value: bytes) -> datetime:
+        if value.removeprefix(b"-").isdigit():
+            # Mirror Feast's datetime.timestamp()/fromtimestamp() round trip.
+            return (
+                datetime.fromtimestamp(int(value), UTC)
+                .astimezone()
+                .replace(tzinfo=None)
+            )
+        return datetime.fromisoformat(value.decode("ascii"))
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        with self.lock:
+            if not self.readers:
+                self.prior = sqlite3.converters.get("TIMESTAMP")
+                sqlite3.register_converter("timestamp", self.decode)
+            self.readers += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.readers -= 1
+                if (
+                    not self.readers
+                    and sqlite3.converters.get("TIMESTAMP") is self.decode
+                ):
+                    if self.prior is None:
+                        sqlite3.converters.pop("TIMESTAMP", None)
+                    else:
+                        sqlite3.register_converter("timestamp", self.prior)
+
+
+_clock = _SQLiteClock()
 
 
 class FeastPointInTimeMaterializer:
@@ -25,7 +77,7 @@ class FeastPointInTimeMaterializer:
 
         self.store = FeatureStore(repo_path=repository_path)
 
-    def apply(self, objects: Sequence[object]) -> None:
+    def apply(self, objects: Sequence[Any]) -> None:
         """Apply already-constructed Feast objects to the local registry.
 
         Keeping this method on the adapter makes examples and tests independent
@@ -112,14 +164,22 @@ class FeastPointInTimeMaterializer:
         feature_service_name: str,
         entity_rows: Sequence[Mapping[str, Any]],
         full_feature_names: bool = True,
+        include_event_timestamps: bool = False,
     ) -> Mapping[str, list[Any]]:
         """Retrieve the latest materialised feature values for serving."""
         service = self.store.get_feature_service(feature_service_name)
-        return self.store.get_online_features(
-            features=service,
-            entity_rows=list(entity_rows),
-            full_feature_names=full_feature_names,
-        ).to_dict()
+        local = getattr(self.store.config.online_store, "type", None) == "sqlite"
+        with _clock.reading() if local else nullcontext():
+            response = self.store.get_online_features(
+                features=service,
+                entity_rows=[dict(row) for row in entity_rows],
+                full_feature_names=full_feature_names,
+            )
+            return (
+                response.to_dict(include_event_timestamps=True)
+                if include_event_timestamps
+                else response.to_dict()
+            )
 
     @staticmethod
     def _resolve_feature_column(

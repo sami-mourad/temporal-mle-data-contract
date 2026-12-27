@@ -12,6 +12,7 @@ runs—not by the production lazy feature graph.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from math import isfinite
 
 import polars as pl
 
@@ -85,7 +86,9 @@ class PolarsTrajectoryFeatureIntegrityAuditor:
                         pl.col("absolute_transaction_amount_flow_difference").abs()
                         <= 1e-10
                     )
-                ).alias("passes_mass_conservation")
+                )
+                .fill_null(False)
+                .alias("passes_mass_conservation")
             )
             .sort(keys)
             .collect()
@@ -239,6 +242,7 @@ class PolarsTrajectoryFeatureIntegrityAuditor:
         *,
         history_token: str,
         metric: str,
+        numerical_epsilon: float = 1e-9,
     ) -> pl.DataFrame:
         """Reconstruct weighted mean, variance, standard deviation, and z-score."""
         diagnostic_table = (
@@ -251,17 +255,30 @@ class PolarsTrajectoryFeatureIntegrityAuditor:
             if isinstance(contextual_features, pl.LazyFrame)
             else contextual_features
         )
-        sum_w = diagnostic_table["effective_observation_weight"].sum()
-        sum_wx = diagnostic_table["weighted_metric_contribution"].sum()
-        sum_wx2 = diagnostic_table["weighted_metric_squared_contribution"].sum()
-        mean = None if not sum_w else sum_wx / sum_w
-        variance = None if not sum_w else max(0.0, sum_wx2 / sum_w - mean**2)
+        if feature_table.height != 1:
+            raise ValueError("expected exactly one feature row")
+        if (
+            type(numerical_epsilon) not in (int, float)
+            or not isfinite(numerical_epsilon)
+            or numerical_epsilon <= 0
+        ):
+            raise ValueError("expected a positive finite epsilon")
+        if (diagnostic_table["effective_observation_weight"] < 0).any():
+            raise ValueError("negative support")
+        sum_w = float(diagnostic_table["effective_observation_weight"].sum())
+        sum_wx = float(diagnostic_table["weighted_metric_contribution"].sum())
+        sum_wx2 = float(diagnostic_table["weighted_metric_squared_contribution"].sum())
+        if not all(isfinite(x) for x in (sum_w, sum_wx, sum_wx2)):
+            raise ValueError("nonfinite weighted moment")
+        mean = None if sum_w <= numerical_epsilon else sum_wx / sum_w
+        variance = None if mean is None else max(0.0, sum_wx2 / sum_w - mean**2)
         standard_deviation = None if variance is None else variance**0.5
         value = feature_table[metric][0]
         z = (
             None
-            if standard_deviation is None
-            or standard_deviation <= 1e-12
+            if mean is None
+            or standard_deviation is None
+            or standard_deviation <= numerical_epsilon
             or value is None
             else (value - mean) / standard_deviation
         )
@@ -277,6 +294,13 @@ class PolarsTrajectoryFeatureIntegrityAuditor:
         return pl.DataFrame(
             {
                 "metric": [metric],
+                "reference_state": [
+                    "no_support"
+                    if standard_deviation is None
+                    else "zero_dispersion"
+                    if standard_deviation <= numerical_epsilon
+                    else "variable"
+                ],
                 "effective_weight_mass": [sum_w],
                 "manual_weighted_mean": [mean],
                 "engine_weighted_mean": [engine_mean],

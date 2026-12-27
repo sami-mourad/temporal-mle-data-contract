@@ -1,3 +1,7 @@
+# [4.0.0]
+
+Build training snapshots using event and label availability times. The training API now requires a maturity cutoff and no longer accepts alias arguments. See [migration instructions](docs/policy.md).
+
 # 3.1.1 — Demo-sleek source polish
 
 * Added release-specific Feast configuration and source-hash verification.

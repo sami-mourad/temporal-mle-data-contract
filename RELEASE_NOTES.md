@@ -1,3 +1,15 @@
+# v4.0.0 • As-known snapshots and guarded publication
+
+Signed ratings now expose a [training revision](src/temporal_reference/training.py). The [BatchScope adapter](docs/evidence-replay.md) verifies source eligibility and labels before audit. Paper evaluation checks citation locations, including repeated text.
+
+Added [OTTO prefix snapshots](docs/otto.md), [blinded evidence review](docs/paper_reviewer.md) and a [paired offline Ollama diagnostic](docs/paper-ollama.md). All are opt-in. The deployment boundary remains in Lifelong.
+
+Added independent signed-rating and purchase parity checks, a pinned BatchScope bridge, licensed paper retrieval and an optional offline QA experiment. See [reproduction and limitations](docs/evidence-replay.md). The compaction tool can bind all four streams to a verified Lifelong observation log using `--replay`. The standalone reference retains its existing imports.
+
+Added [signed-edge replay](docs/edges.md), day-level purchase features, bounded streaming sinks, a cadence study and disposable PostgreSQL and Redis compaction tests.
+
+A [standalone JSONL reference](docs/reference.md) now works without extras. SQL compaction checks all expected offsets and binds stream payloads. Read [data integrity](docs/data-integrity.md) before upgrading writers. [MLflow registration](docs/policy.md) requires a maturity cutoff and no longer accepts alias parameters. Match these changes with the companion platform before upgrading cross-repository workflows.
+
 # v3.1.1 — Temporal MLE Data Contract
 
 This release publishes a bounded local reference implementation of the

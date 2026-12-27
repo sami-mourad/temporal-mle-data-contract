@@ -9,6 +9,8 @@ import sys
 
 FAST_TESTS = (
     "tests/test_data_layer_contract.py",
+    "tests/test_data_integrity.py",
+    "tests/test_kernel_parity.py",
     "tests/test_detection_trajectory_review_contract.py",
     "tests/test_feature_integrity_properties.py",
     "tests/test_temporal_history_sampler.py",

@@ -142,8 +142,7 @@ null z and `is_degenerate=true`.
 ## 13. Registry, serving, and monitoring properties
 
 - the logged feature list equals the release manifest feature list;
-- the registered model version is immutable and aliases resolve to an explicit
-  version;
+- registration records an immutable model version and leaves aliases unchanged,
 - BentoML imports the manifest's immutable MLflow model URI, not a mutable
   `latest` path;
 - Bento and MLflow predictions agree for the same ordered feature vector;

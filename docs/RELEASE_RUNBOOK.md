@@ -1,4 +1,4 @@
-# Release Runbook — Version 3.1
+# Temporal release runbook · 4.0.0
 
 The runbook is ordered by authority. Do not begin training or serving while a
 source, temporal, mass, or point-in-time feature property is failing.
@@ -37,12 +37,13 @@ a small release-evidence subset is deliberately curated.
 
 ## Gate 0 — environment and static audit
 
-Using Poetry 2.3.x and Python 3.13:
+Use the committed lock with Poetry 2.x and Python 3.13. The checkout checks read tracked source files in a Git checkout and conventional source paths in an extracted source archive. Local cache files, data and previous audit outputs stay out of the inventory. Review the manifest before sharing it.
 
 ```bash
 poetry env use python3.13
 poetry sync --all-extras
 poetry run python tools/verify_demo_environment.py --profile all
+poetry run python tools/verify_clean_checkout.py
 poetry run python tools/repository_static_audit.py
 ```
 
@@ -170,7 +171,7 @@ Generate the immutable repository release contract after Gate 6:
 ```bash
 poetry run python tools/configure_feast_release.py \
   --feature-snapshot data/demo/end_to_end/13_final_feature_snapshot_table.parquet \
-  --release-id temporal-v3-1-1-local
+  --release-id temporal-v4-0-0-local
 ```
 
 
@@ -196,7 +197,7 @@ The required evidence is:
 
 - training dataset manifest;
 - MLflow run and registered model version;
-- candidate/champion alias resolution;
+- registered version resolution with no alias writes from training,
 - immutable model release manifest;
 - Bento model tag; and
 - matching MLflow/Bento predictions.
@@ -213,12 +214,10 @@ labels enter performance metrics.
 ## Gate 11 — complete local platform handoff
 
 ```bash
-poetry run python examples/local_complete_platform_demo.py \
-  --feature-snapshot data/demo/end_to_end/13_final_feature_snapshot_table.parquet \
-  --output-directory data/demo/platform_release
+poetry run bash tools/run_candidate_demo.sh data/demo/candidate-01
 ```
 
-Expected durable outputs:
+Inspect the following files under `data/demo/candidate-01/platform/`. See [Candidate policy](policy.md) for the real availability requirements and the synthetic delay assumptions.
 
 ```text
 00_complete_platform_demo_manifest.json
@@ -233,6 +232,7 @@ Expected durable outputs:
 ## Gate 12 — release freeze
 
 ```bash
+poetry run python tools/verify_clean_checkout.py
 poetry run python tools/repository_static_audit.py
 poetry run pytest -q
 poetry build

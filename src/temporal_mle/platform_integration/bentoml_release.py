@@ -17,6 +17,7 @@ from uuid import uuid4
 import numpy as np
 import pandas as pd
 
+from .evidence import validate_numeric
 from .release_contracts import ModelReleaseManifest, PredictionTraceContract
 
 
@@ -30,6 +31,16 @@ class BentoModelReleaseAdapter:
         """Import the manifest's immutable MLflow model URI into BentoML."""
         import bentoml.mlflow
 
+        manifest = ModelReleaseManifest.model_validate(
+            manifest.model_dump(mode="python")
+        )
+        expected_uri = (
+            f"models:/{manifest.registered_model_name}/{manifest.model_version}"
+        )
+        if manifest.mlflow_model_uri != expected_uri:
+            raise ValueError(
+                "BentoML import requires the exact registered model version"
+            )
         return bentoml.mlflow.import_model(
             self.model_name,
             manifest.mlflow_model_uri,
@@ -65,12 +76,18 @@ class BentoModelReleaseAdapter:
         vector or a 2-D probability matrix depending on their configured
         predict function.  The adapter normalizes both representations.
         """
+        if features.empty or not features.columns.is_unique:
+            raise ValueError("scoring requires a non-empty frame with unique columns")
+        for column in features.columns:
+            validate_numeric(features[column])
         raw = np.asarray(model.predict(features))
-        if raw.ndim == 2:
-            if raw.shape[1] < 2:
-                return raw[:, 0].astype(float)
-            return raw[:, 1].astype(float)
-        return raw.astype(float).reshape(-1)
+        if raw.shape == (len(features), 2):
+            raw = raw[:, 1]
+        if raw.shape != (len(features),) or raw.dtype.kind not in "iuf":
+            raise ValueError("expected one numeric binary probability per row")
+        if not np.isfinite(raw).all() or not ((raw >= 0) & (raw <= 1)).all():
+            raise ValueError("predictions must be finite probabilities in [0, 1]")
+        return raw.astype(float)
 
     @classmethod
     def prediction_trace(
@@ -93,7 +110,7 @@ class BentoModelReleaseAdapter:
         probability = float(cls.predict_probability(model, frame)[0])
         now = datetime.now(timezone.utc)
         if evaluation_timestamp.tzinfo is None:
-            evaluation_timestamp = evaluation_timestamp.replace(tzinfo=timezone.utc)
+            raise ValueError("evaluation_timestamp must be timezone-aware")
         return PredictionTraceContract(
             sample_id=uuid4().hex,
             entity_id=entity_id,

@@ -499,14 +499,14 @@ def main() -> None:
     parser.add_argument(
         "--output-directory",
         type=Path,
-        default=Path("dist/release-evidence-v3.1.1"),
+        default=Path("dist/release-evidence-v4.0.0"),
     )
     parser.add_argument(
         "--archive",
         type=Path,
-        default=Path("dist/temporal-mle-v3.1.1-release-evidence.zip"),
+        default=Path("dist/temporal-mle-v4.0.0-release-evidence.zip"),
     )
-    parser.add_argument("--release-version", default="3.1.1")
+    parser.add_argument("--release-version", default="4.0.0")
     parser.add_argument(
         "--repository-url",
         default="https://github.com/sami-mourad/temporal-mle-data-contract",

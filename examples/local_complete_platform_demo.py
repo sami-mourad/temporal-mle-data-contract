@@ -25,9 +25,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +42,7 @@ from temporal_mle.platform_integration import (
     DelayedSupervisionMonitoringBuilder,
     MLflowLocalRegistryTrainer,
 )
+from temporal_mle.platform_integration.evidence import utc_instant, utc_series
 
 NON_FEATURE_COLUMNS = {
     "AlertID",
@@ -67,6 +67,8 @@ def select_demo_features(
 ) -> tuple[str, ...]:
     """Select a bounded, finite, non-constant numeric feature surface."""
     if requested:
+        if set(requested) & NON_FEATURE_COLUMNS:
+            raise ValueError("requested feature is an identity, outcome or clock")
         missing = set(requested) - set(table.columns)
         if missing:
             raise ValueError(f"requested model features are missing: {sorted(missing)}")
@@ -110,7 +112,7 @@ def select_demo_features(
     accepted: list[str] = []
     for column in candidates:
         series = table[column]
-        if series.isna().any():
+        if pd.api.types.is_bool_dtype(series) or series.isna().any():
             continue
         numeric = series.astype(float)
         if not np.isfinite(numeric.to_numpy()).all():
@@ -131,6 +133,8 @@ def run_complete_demo(
     *,
     feature_snapshot_path: Path,
     output_directory: Path,
+    label_maturity_cutoff: datetime,
+    simulate_label_delay_hours: int | None = None,
     requested_features: Sequence[str] = (),
     maximum_feature_count: int = 12,
 ) -> dict[str, Path]:
@@ -138,9 +142,9 @@ def run_complete_demo(
     output = output_directory.resolve()
     if output == source.parent or output in source.parents:
         raise ValueError("output_directory cannot contain the feature snapshot source")
-    if output_directory.exists():
-        shutil.rmtree(output_directory)
-    output_directory.mkdir(parents=True)
+    if output_directory.exists() and any(output_directory.iterdir()):
+        raise ValueError("use a new or empty directory to preserve prior evidence")
+    output_directory.mkdir(parents=True, exist_ok=True)
 
     snapshot = pd.read_parquet(feature_snapshot_path)
     required = {"AlertID", "evaluation_timestamp", "final_outcome"}
@@ -155,10 +159,21 @@ def run_complete_demo(
         raise ValueError(
             "feature snapshot grain must be unique by AlertID/evaluation_timestamp"
         )
-    snapshot["evaluation_timestamp"] = pd.to_datetime(
-        snapshot["evaluation_timestamp"],
-        utc=True,
-    )
+    if pd.api.types.is_datetime64_dtype(snapshot["evaluation_timestamp"]):
+        # v3.1 local fixture stores UTC as a timezone-naive Parquet timestamp.
+        snapshot["evaluation_timestamp"] = snapshot[
+            "evaluation_timestamp"
+        ].dt.tz_localize("UTC")
+    snapshot["evaluation_timestamp"] = utc_series(snapshot["evaluation_timestamp"])
+    cutoff = utc_instant(label_maturity_cutoff)
+    if simulate_label_delay_hours is not None:
+        if simulate_label_delay_hours < 0 or "label_available_timestamp" in snapshot:
+            raise ValueError(
+                "simulation needs a nonnegative delay and no observed label clock"
+            )
+        snapshot["label_available_timestamp"] = snapshot[
+            "evaluation_timestamp"
+        ] + timedelta(hours=simulate_label_delay_hours)
     if "feature_schema_version" in snapshot:
         versions = snapshot["feature_schema_version"].dropna().astype(str).unique()
         if len(versions) != 1:
@@ -174,8 +189,17 @@ def run_complete_demo(
             lambda row: f"{row['AlertID']}::{row['evaluation_timestamp'].isoformat()}",
             axis=1,
         )
-    feature_columns = select_demo_features(
+    fit_rows, _, _, _ = MLflowLocalRegistryTrainer._mature_partitions(
         snapshot,
+        target_column="target",
+        timestamp_column="evaluation_timestamp",
+        entity_column="AlertID",
+        label_available_timestamp_column="label_available_timestamp",
+        label_maturity_cutoff=cutoff,
+        validation_fraction=0.25,
+    )
+    feature_columns = select_demo_features(
+        fit_rows,
         requested=requested_features,
         maximum_feature_count=maximum_feature_count,
     )
@@ -217,9 +241,14 @@ def run_complete_demo(
         ),
         feature_service_name=FEATURE_SERVICE_NAME,
         output_directory=registry_directory / "release",
-        promote_to_champion=True,
+        label_maturity_cutoff=cutoff,
         run_tags={
             "journey": "local_complete_platform",
+            "label_clock": (
+                "observed"
+                if simulate_label_delay_hours is None
+                else f"simulated_{simulate_label_delay_hours}h"
+            ),
             "release_scope": "bounded_local_reference",
         },
     )
@@ -285,12 +314,17 @@ def run_complete_demo(
     split_at = max(1, len(ordered) // 2)
     reference_predictions = ordered.iloc[:split_at].copy()
     current_predictions = ordered.iloc[split_at:].copy()
-    cutoff = ordered["evaluation_timestamp"].max() + timedelta(days=30)
     outcome_by_sample = snapshot.set_index("sample_id")["final_outcome"].to_dict()
 
     def label_events(
         predictions: pd.DataFrame, *, pending_tail_fraction: float
     ) -> pd.DataFrame:
+        if simulate_label_delay_hours is None:
+            return snapshot.loc[
+                snapshot["sample_id"].isin(predictions["sample_id"]),
+                ["sample_id", "final_outcome", "label_available_timestamp"],
+            ].rename(columns={"final_outcome": "label_value"})
+        # Separate synthetic stress test for a delayed monitoring feed.
         pending_start = int(len(predictions) * (1.0 - pending_tail_fraction))
         rows = []
         for position, sample_id in enumerate(predictions["sample_id"].tolist()):
@@ -301,7 +335,7 @@ def run_complete_demo(
                     "label_available_timestamp": (
                         cutoff + timedelta(days=30)
                         if position >= pending_start
-                        else cutoff - timedelta(days=1)
+                        else cutoff
                     ),
                 }
             )
@@ -359,12 +393,16 @@ def main() -> None:
     parser.add_argument("--feature-snapshot", type=Path, required=True)
     parser.add_argument("--output-directory", type=Path, required=True)
     parser.add_argument("--feature", action="append", default=[])
+    parser.add_argument("--maturity-cutoff", type=utc_instant, required=True)
+    parser.add_argument("--simulate-label-delay-hours", type=int)
     parser.add_argument("--maximum-feature-count", type=int, default=12)
     args = parser.parse_args()
     outputs = run_complete_demo(
         feature_snapshot_path=args.feature_snapshot,
         output_directory=args.output_directory,
         requested_features=tuple(args.feature),
+        label_maturity_cutoff=args.maturity_cutoff,
+        simulate_label_delay_hours=args.simulate_label_delay_hours,
         maximum_feature_count=args.maximum_feature_count,
     )
     for name, path in outputs.items():

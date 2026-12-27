@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import timedelta
 
+import polars as pl
+
 
 class FeastFeatureDefinitions:
     """Build Feast registry objects from an explicit Parquet feature contract."""
@@ -21,11 +23,10 @@ class FeastFeatureDefinitions:
 
     @staticmethod
     def infer_schema(
-        polars_schema: Mapping[str, object],
+        polars_schema: Mapping[str, pl.DataType | type[pl.DataType]],
         *,
         exclude: tuple[str, ...] = (),
     ) -> dict[str, str]:
-        import polars as pl
 
         result: dict[str, str] = {}
         for name, dtype in polars_schema.items():
@@ -68,13 +69,11 @@ class FeastFeatureDefinitions:
             ValueType,
         )
 
-        source_arguments = {
-            "path": parquet_path,
-            "timestamp_field": event_timestamp_column,
-        }
-        if created_timestamp_column:
-            source_arguments["created_timestamp_column"] = created_timestamp_column
-        source = FileSource(**source_arguments)
+        source = FileSource(
+            path=parquet_path,
+            timestamp_field=event_timestamp_column,
+            created_timestamp_column=created_timestamp_column or "",
+        )
         entity = Entity(
             name=entity_name,
             join_keys=[join_key],

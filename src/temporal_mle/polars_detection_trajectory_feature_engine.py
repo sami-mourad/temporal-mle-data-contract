@@ -64,8 +64,8 @@ manner (using C++ under the hood).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from math import exp, log
-from typing import Any
+from math import exp, isfinite, log
+from typing import Any, ClassVar
 
 import polars as pl
 
@@ -121,7 +121,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
     # and therefore make the relative authority of each calendar coordinate
     # explicit.  Callers may override any or all values; the implementation
     # normalises the active weights again before use.
-    _DEFAULT_PERIODICITY_COMPONENT_WEIGHTS = {
+    _DEFAULT_PERIODICITY_COMPONENT_WEIGHTS: ClassVar[dict[str, float]] = {
         "subhour_slot": 0.10,
         "hour_of_day": 0.25,
         "weekday": 0.25,
@@ -134,7 +134,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
     # coordinate.  For example, an hour bandwidth of 1.5 means that a
     # historical state one hour away receives substantial, but smaller,
     # similarity than the exact same hour.
-    _DEFAULT_PERIODICITY_BANDWIDTHS = {
+    _DEFAULT_PERIODICITY_BANDWIDTHS: ClassVar[dict[str, float]] = {
         "subhour_slot": 1.0,
         "hour_of_day": 1.5,
         "weekday": 1.0,
@@ -193,6 +193,12 @@ class PolarsDetectionTrajectoryFeatureEngine:
         self.channel_column = channel_column
         self.anchor_context_columns = tuple(anchor_context_columns)
         self.base_interval = base_interval
+        if (
+            type(numerical_epsilon) not in (int, float)
+            or not isfinite(numerical_epsilon)
+            or numerical_epsilon <= 0
+        ):
+            raise ValueError("numerical_epsilon must be finite and positive")
         self.numerical_epsilon = float(numerical_epsilon)
 
         self._require_columns(
@@ -276,7 +282,10 @@ class PolarsDetectionTrajectoryFeatureEngine:
         for suffix, multiplier in units:
             if value.endswith(suffix):
                 try:
-                    return float(value[: -len(suffix)]) * multiplier
+                    seconds = float(value[: -len(suffix)]) * multiplier
+                    if not isfinite(seconds):
+                        raise ValueError("expected a finite duration")
+                    return seconds
                 except ValueError as error:
                     raise ValueError(f"invalid fixed duration: {value}") from error
         raise ValueError(f"duration must be fixed, for example 5m, 1h, or 7d: {value}")
@@ -410,6 +419,12 @@ class PolarsDetectionTrajectoryFeatureEngine:
         }
         weights = dict(self._DEFAULT_PERIODICITY_COMPONENT_WEIGHTS)
         bandwidths = dict(self._DEFAULT_PERIODICITY_BANDWIDTHS)
+        for overrides in (component_weights, component_bandwidths):
+            if overrides and any(
+                type(value) not in (int, float) or not isfinite(value)
+                for value in overrides.values()
+            ):
+                raise ValueError("periodicity parameters must be finite numbers")
         if component_weights:
             unknown = set(component_weights) - set(self._PERIODICITY_COMPONENTS)
             if unknown:
@@ -437,7 +452,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
         if any(value <= 0 for value in bandwidths.values()):
             raise ValueError("periodicity bandwidths must be positive")
         total = sum(weights.values())
-        if total <= 0:
+        if not isfinite(total) or total <= 0:
             raise ValueError(
                 "at least one periodicity component must have positive weight"
             )
@@ -1511,6 +1526,49 @@ class PolarsDetectionTrajectoryFeatureEngine:
             )
         )
 
+    def _precomputed_kernel_moments(
+        self,
+        current: pl.LazyFrame,
+        profiles: pl.LazyFrame,
+        *,
+        component_weights: Mapping[str, float] | None,
+        component_bandwidths: Mapping[str, float] | None,
+    ) -> pl.LazyFrame:
+        """Apply the kernel once per coordinate value shared by many endpoints."""
+        kernels = self._periodicity_kernel_map(
+            component_weights=component_weights,
+            component_bandwidths=component_bandwidths,
+        )
+        keys = [
+            self.entity_column,
+            self.channel_column,
+            "metric_window",
+            "periodicity_component",
+            "detection_component_value",
+        ]
+        weight = pl.col("periodicity_contribution_weight")
+        moments = [
+            (weight * pl.col(name)).sum().alias(name)
+            for name in profiles.collect_schema().names()
+            if name.startswith("historical_profile__")
+        ]
+        precomputed = (
+            profiles.join(
+                kernels,
+                on=["periodicity_component", "historical_component_value"],
+                how="inner",
+            )
+            .group_by(keys)
+            .agg(*moments)
+        )
+        # Values already include the kernel weights. A unit multiplier keeps
+        # the final cross-component reduction common to both execution plans.
+        return (
+            self._detection_periodicity_rows(current)
+            .join(precomputed, on=keys, how="left", validate="m:1")
+            .with_columns(pl.lit(1.0).alias("periodicity_contribution_weight"))
+        )
+
     def periodicity_weighting_diagnostics(
         self,
         detection_states: pl.LazyFrame | None = None,
@@ -1648,10 +1706,15 @@ class PolarsDetectionTrajectoryFeatureEngine:
         historical_evaluation_interval: str | None = None,
         periodicity_component_weights: Mapping[str, float] | None = None,
         periodicity_component_bandwidths: Mapping[str, float] | None = None,
+        kernel_mode: str = "expanded",
         include_momentum_features: bool = True,
         momentum_metric_windows: tuple[str, str, str] = ("1h", "6h", "24h"),
     ) -> pl.LazyFrame:
         """Standardise detection states against additive calendar kernels.
+
+        Set kernel_mode="precomputed" to reuse weighted moments at repeated
+        calendar coordinates. The default "expanded" path retains an explicit
+        row per historical coordinate for comparison and diagnostics.
 
         Calendar weighting contract
         ---------------------------
@@ -1670,6 +1733,8 @@ class PolarsDetectionTrajectoryFeatureEngine:
         those calendar explanations coexist rather than requiring an exact
         multi-dimensional match.
         """
+        if kernel_mode not in ("expanded", "precomputed"):
+            raise ValueError("kernel_mode must be expanded or precomputed")
         metric_windows = tuple(dict.fromkeys(metric_windows))
         history_windows = history_windows or {"90d": "90d"}
         historical_evaluation_interval = (
@@ -1703,6 +1768,7 @@ class PolarsDetectionTrajectoryFeatureEngine:
                     historical_evaluation_interval=historical_evaluation_interval,
                     periodicity_component_weights=periodicity_component_weights,
                     periodicity_component_bandwidths=(periodicity_component_bandwidths),
+                    kernel_mode=kernel_mode,
                     include_momentum_features=False,
                     momentum_metric_windows=momentum_metric_windows,
                 )
@@ -1725,7 +1791,12 @@ class PolarsDetectionTrajectoryFeatureEngine:
             decay_half_lives=decay_half_lives,
             historical_evaluation_interval=historical_evaluation_interval,
         )
-        expanded = self._historical_weighting_expansion(
+        apply_kernel = (
+            self._precomputed_kernel_moments
+            if kernel_mode == "precomputed"
+            else self._historical_weighting_expansion
+        )
+        expanded = apply_kernel(
             current,
             profiles,
             component_weights=periodicity_component_weights,

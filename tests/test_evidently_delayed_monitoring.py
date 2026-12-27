@@ -138,3 +138,18 @@ def test_monitoring_writes_explicit_status_when_performance_is_unsupported(
     assert "performance_status" in outputs
     assert "performance_html" not in outputs
     assert outputs["performance_status"].exists()
+
+
+@pytest.mark.parametrize(
+    "value", [float("nan"), float("inf"), float("-inf"), None, True, 1.1, -1, "0.8"]
+)
+def test_invalid_probability_never_enters_monitoring(value):
+    predictions = _predictions(offset=0)
+    labels = _labels(predictions, pending_tail=10)
+    predictions["fraud_probability"] = value
+    with pytest.raises(ValueError, match="fraud_probability"):
+        DelayedSupervisionMonitoringBuilder.prepare_population(
+            predictions=predictions,
+            labels=labels,
+            monitoring_cutoff=datetime(2025, 2, 1, tzinfo=timezone.utc),
+        )

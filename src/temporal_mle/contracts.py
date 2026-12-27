@@ -20,13 +20,78 @@ Two clocks are never conflated:
 
 from __future__ import annotations
 
-from datetime import datetime
+import math
+import re
+from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
-EntityIdentifier = int | str
+EntityIdentifier = StrictInt | Annotated[str, Field(min_length=1)]
+
+
+def _validate_clock(value: Any) -> datetime | str:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?(Z|[+-][0-9]{2}:[0-9]{2})?",
+        value,
+    ):
+        return value
+    raise ValueError(
+        "expected datetime or ISO timestamp with at most microsecond precision"
+    )
+
+
+def utc_naive(value: datetime) -> datetime:
+    """Preserve the UTC-naive SQL convention across equivalent offsets."""
+    if not isinstance(value, datetime):
+        raise TypeError("expected datetime")
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+UtcTimestamp = Annotated[
+    datetime, BeforeValidator(_validate_clock), AfterValidator(utc_naive)
+]
+
+
+def stream_position(value: str) -> tuple[int, int]:
+    """Parse a canonical Redis stream ID without lexical ordering mistakes."""
+    if not isinstance(value, str) or not re.fullmatch(
+        r"(?:0|[1-9][0-9]{0,19})-(?:0|[1-9][0-9]{0,19})", value
+    ):
+        raise ValueError("invalid stream ID")
+    ms, seq = map(int, value.split("-"))
+    if max(ms, seq) >= 1 << 64:
+        raise ValueError("stream ID component exceeds uint64")
+    return ms, seq
+
+
+STREAM_OFFSETS = tuple(
+    f"last_{family}_stream_id"
+    for family in ("transaction", "label", "feature", "prediction")
+)
+
+
+def validate_watermark(offsets: dict[str, str]) -> None:
+    if set(offsets) != set(STREAM_OFFSETS):
+        raise ValueError("expected all four stream offsets")
+    for value in offsets.values():
+        stream_position(value)
 
 
 class FinalOutcome(StrEnum):
@@ -57,6 +122,7 @@ class ContractModel(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         validate_assignment=True,
+        revalidate_instances="always",
         arbitrary_types_allowed=False,
         allow_inf_nan=False,
         str_strip_whitespace=True,
@@ -67,12 +133,12 @@ class TransactionEventContract(ContractModel):
     """One normalized transaction event accepted by replay or ingestion APIs."""
 
     entity_id: EntityIdentifier
-    transaction_timestamp: datetime
-    transaction_amount: float
+    transaction_timestamp: UtcTimestamp
+    transaction_amount: StrictFloat
     channel: str = Field(min_length=1)
     transaction_id: str | None = None
     source_partition: str | None = None
-    ingestion_timestamp: datetime | None = None
+    ingestion_timestamp: UtcTimestamp | None = None
 
 
 class SourceAlertOutcomeContract(ContractModel):
@@ -85,7 +151,7 @@ class SourceAlertOutcomeContract(ContractModel):
     """
 
     entity_id: EntityIdentifier
-    alert_raised_timestamp: datetime
+    alert_raised_timestamp: UtcTimestamp
     final_outcome: FinalOutcome
 
     @field_validator("final_outcome", mode="before")
@@ -104,12 +170,12 @@ class TransactionSegmentMetadataContract(ContractModel):
     """Transaction-derived identity and temporal extent of one segment."""
 
     entity_id: EntityIdentifier
-    segment_start_timestamp: datetime
-    event_anchor_timestamp: datetime
-    previous_transaction_timestamp_at_anchor: datetime | None = None
+    segment_start_timestamp: UtcTimestamp
+    event_anchor_timestamp: UtcTimestamp
+    previous_transaction_timestamp_at_anchor: UtcTimestamp | None = None
     transaction_count: int = Field(ge=1)
     observed_channel_count: int = Field(ge=1)
-    alert_raised_timestamp: datetime | None = None
+    alert_raised_timestamp: UtcTimestamp | None = None
     final_outcome: FinalOutcome | None = None
     alert_generation_lag_seconds: int | None = None
 
@@ -144,14 +210,16 @@ class DetectionTrajectoryPolicyContract(ContractModel):
     metric_windows: tuple[str, ...] = ("5m", "1h", "6h", "24h", "7d")
     historical_evaluation_interval: str = "5m"
     historical_reference_windows: dict[str, str | None] = Field(
-        default_factory=lambda: {"90d": "90d", "180d": "180d"}
+        default_factory=lambda: dict[str, str | None]({"90d": "90d", "180d": "180d"})
     )
     decay_profiles: dict[str, dict[str, str | None]] = Field(
-        default_factory=lambda: {
-            "literal": {},
-            "slow": {"1h": "30m", "6h": "3h", "24h": "12h", "7d": "84h"},
-            "fast": {"1h": "15m", "6h": "90m", "24h": "6h", "7d": "42h"},
-        }
+        default_factory=lambda: dict[str, dict[str, str | None]](
+            {
+                "literal": {},
+                "slow": {"1h": "30m", "6h": "3h", "24h": "12h", "7d": "84h"},
+                "fast": {"1h": "15m", "6h": "90m", "24h": "6h", "7d": "42h"},
+            }
+        )
     )
 
     @staticmethod
@@ -168,7 +236,10 @@ class DetectionTrajectoryPolicyContract(ContractModel):
         )
         for suffix, multiplier in units:
             if value.endswith(suffix):
-                return float(value[: -len(suffix)]) * multiplier
+                seconds = float(value[: -len(suffix)]) * multiplier
+                if not math.isfinite(seconds):
+                    raise ValueError("duration must be finite")
+                return seconds
         raise ValueError(f"unsupported fixed duration: {value}")
 
     @model_validator(mode="after")
@@ -254,7 +325,10 @@ class HistoricalPeriodicityPolicyContract(ContractModel):
             raise ValueError(f"unsupported periodicity components: {sorted(unknown)}")
         if any(value < 0 for value in self.component_weights.values()):
             raise ValueError("periodicity component weights cannot be negative")
-        if sum(self.component_weights.values()) <= 0:
+        if (
+            not math.isfinite(sum(self.component_weights.values()))
+            or sum(self.component_weights.values()) <= 0
+        ):
             raise ValueError("at least one periodicity component must have authority")
         if any(value <= 0 for value in self.component_bandwidths.values()):
             raise ValueError("periodicity bandwidths must be positive")
@@ -285,8 +359,8 @@ class LabelEventContract(ContractModel):
 
     entity_id: EntityIdentifier
     label_value: FinalOutcome
-    label_available_timestamp: datetime
-    alert_raised_timestamp: datetime | None = None
+    label_available_timestamp: UtcTimestamp
+    alert_raised_timestamp: UtcTimestamp | None = None
     label_source: str = "simulated"
     label_availability_policy_version: str | None = None
     label_delay_is_simulated: bool = True
@@ -308,8 +382,8 @@ class EvaluationSnapshotContract(ContractModel):
 
     sample_id: str
     entity_id: EntityIdentifier
-    evaluation_timestamp: datetime
-    event_anchor_timestamp: datetime
+    evaluation_timestamp: UtcTimestamp
+    event_anchor_timestamp: UtcTimestamp
     supervision_state: SupervisionState = SupervisionState.PENDING
     label_value: FinalOutcome | None = None
 
@@ -337,12 +411,14 @@ class FeatureSnapshotContract(ContractModel):
 
     sample_id: str = Field(min_length=1)
     entity_id: EntityIdentifier
-    evaluation_timestamp: datetime
+    evaluation_timestamp: UtcTimestamp
     feature_service_name: str = Field(min_length=1)
     feature_schema_version: str = Field(min_length=1)
-    features: dict[str, float | int | bool | None] = Field(min_length=1)
-    event_anchor_timestamp: datetime | None = None
-    created_timestamp: datetime | None = None
+    features: dict[str, StrictFloat | StrictInt | StrictBool | None] = Field(
+        min_length=1
+    )
+    event_anchor_timestamp: UtcTimestamp | None = None
+    created_timestamp: UtcTimestamp | None = None
 
     @model_validator(mode="after")
     def validate_feature_clock(self) -> FeatureSnapshotContract:
@@ -367,13 +443,13 @@ class PredictionEventContract(ContractModel):
     prediction_id: str = Field(min_length=1)
     sample_id: str = Field(min_length=1)
     entity_id: EntityIdentifier
-    prediction_timestamp: datetime
-    evaluation_timestamp: datetime
+    prediction_timestamp: UtcTimestamp
+    evaluation_timestamp: UtcTimestamp
     model_name: str = Field(min_length=1)
     model_version: str = Field(min_length=1)
-    fraud_probability: float = Field(ge=0.0, le=1.0)
-    decision_threshold: float = Field(ge=0.0, le=1.0)
-    predicted_positive: bool
+    fraud_probability: StrictFloat = Field(ge=0.0, le=1.0)
+    decision_threshold: StrictFloat = Field(ge=0.0, le=1.0)
+    predicted_positive: StrictBool
     feature_schema_version: str = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -393,11 +469,11 @@ class RealtimeEntityStateContract(ContractModel):
 
     entity_id: EntityIdentifier
     zone: str = Field(min_length=1)
-    event_time_watermark: datetime | None = None
-    latest_feature_evaluation_timestamp: datetime | None = None
-    latest_prediction_timestamp: datetime | None = None
+    event_time_watermark: UtcTimestamp | None = None
+    latest_feature_evaluation_timestamp: UtcTimestamp | None = None
+    latest_prediction_timestamp: UtcTimestamp | None = None
     supervision_state: SupervisionState = SupervisionState.PENDING
-    label_available_timestamp: datetime | None = None
+    label_available_timestamp: UtcTimestamp | None = None
 
     @model_validator(mode="after")
     def validate_supervision_state(self) -> RealtimeEntityStateContract:
@@ -417,8 +493,8 @@ class HistoricalBatchManifestContract(ContractModel):
     batch_id: str
     source_name: str
     zone: str
-    started_timestamp: datetime
-    completed_timestamp: datetime
+    started_timestamp: UtcTimestamp
+    completed_timestamp: UtcTimestamp
     # Legacy aggregate transaction-stream fields retained for compatibility.
     source_stream_start_id: str | None = None
     source_stream_end_id: str | None = None
@@ -438,9 +514,17 @@ class HistoricalBatchManifestContract(ContractModel):
     schema_version: str
     policy_version: str
     checksum: str | None = None
+    expected_watermark: dict[str, str] | None = None
 
     @model_validator(mode="after")
     def validate_batch_interval(self) -> HistoricalBatchManifestContract:
+        if self.expected_watermark is not None:
+            validate_watermark(self.expected_watermark)
+        for key in type(self).model_fields:
+            if key.endswith(("_stream_start_id", "_stream_end_id")):
+                value = getattr(self, key)
+                if value is not None:
+                    stream_position(value)
         if self.completed_timestamp < self.started_timestamp:
             raise ValueError("completed_timestamp cannot precede started_timestamp")
         return self
@@ -462,13 +546,17 @@ class BatchValidationReportContract(ContractModel):
 
     stage_name: str
     asset_name: str
-    evaluated_timestamp: datetime
+    evaluated_timestamp: UtcTimestamp
     row_count: int = Field(ge=0)
     checks: list[ValidationCheckResultContract]
 
     @property
     def successful(self) -> bool:
-        return all(
-            check.success or check.disposition is ValidationDisposition.WARN
-            for check in self.checks
+        return (
+            self.row_count > 0
+            and bool(self.checks)
+            and all(
+                check.success or check.disposition is ValidationDisposition.WARN
+                for check in self.checks
+            )
         )

@@ -1,4 +1,4 @@
-"""Executable local MLflow tracking, registry, alias, and load contract."""
+"""Executable local MLflow tracking, candidate registration, and load contract."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ def _training_table() -> pd.DataFrame:
             {
                 "AlertID": index + 1,
                 "evaluation_timestamp": start + timedelta(hours=index),
+                "label_available_timestamp": start + timedelta(hours=index + 2),
                 "transaction_count": count,
                 "absolute_transaction_amount_flow": abs(amount) * count,
                 "interarrival_time_mean_seconds": interarrival_mean,
@@ -36,7 +37,7 @@ def _training_table() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def test_mlflow_registered_model_alias_and_release_manifest(tmp_path: Path) -> None:
+def test_mlflow_candidate_version_and_release_manifest(tmp_path: Path) -> None:
     database = tmp_path / "mlflow.db"
     trainer = MLflowLocalRegistryTrainer(
         tracking_uri=f"sqlite:///{database}",
@@ -55,28 +56,30 @@ def test_mlflow_registered_model_alias_and_release_manifest(tmp_path: Path) -> N
         feature_schema_version="temporal_feature_schema_v3_1",
         feature_service_name="aml_temporal_detection_service_v3_1",
         output_directory=tmp_path / "release",
-        promote_to_champion=True,
+        label_maturity_cutoff=datetime(2025, 2, 1, tzinfo=timezone.utc),
         code_revision="test-revision",
     )
 
     manifest = result.release_manifest
     assert manifest.model_version >= 1
-    assert manifest.champion_alias == "champion"
+    assert manifest.champion_alias is None
+    assert manifest.tags["pending_training_rows"] == "2"
+    assert manifest.metrics["training_rows"] == 58
     assert result.release_manifest_path.exists()
     assert (tmp_path / "release" / "validation_predictions.parquet").exists()
     assert set(result.predictions["decision"].unique()) <= {True, False}
     assert result.predictions["fraud_probability"].between(0.0, 1.0).all()
 
-    candidate = trainer.load_registered_model(alias_or_version="candidate")
-    champion = trainer.load_registered_model(alias_or_version="champion")
+    import mlflow
+
+    client = mlflow.MlflowClient(tracking_uri=trainer.tracking_uri)
+    assert client.get_registered_model(manifest.registered_model_name).aliases == {}
+    candidate = trainer.load_registered_model(
+        alias_or_version=str(manifest.model_version)
+    )
     sample = table.loc[
-        :2,
-        [
-            "transaction_count",
-            "absolute_transaction_amount_flow",
-            "interarrival_time_mean_seconds",
-        ],
+        result.predictions.index,
+        list(manifest.training_dataset_manifest.feature_columns),
     ]
-    candidate_prediction = np.asarray(candidate.predict(sample))
-    champion_prediction = np.asarray(champion.predict(sample))
-    assert np.allclose(candidate_prediction, champion_prediction)
+    scores = np.asarray(candidate.predict(sample))[:, 1]
+    assert np.allclose(scores, result.predictions["fraud_probability"])

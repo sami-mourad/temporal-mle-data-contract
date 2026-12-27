@@ -1,14 +1,10 @@
-# Contract-First Handoff to the Lifelong MLE Platform Scaffold
+# Handoff from Temporal to Lifelong
 
 ## 1. Purpose
 
-This repository is the authoritative **temporal data and feature subsystem**.
-The lifelong repository remains the authoritative **platform execution and
-operations scaffold**. Version 3.1 adds local integration adapters so the
-boundary is executable before the source trees are physically consolidated.
+Temporal 4.0.0 builds training snapshots and checks label availability. Lifelong 0.2.0 decides whether a candidate can be released. The projects stay independent and share versioned files. The optional BatchScope 0.1.0 audit summarizes eligible outcomes. Temporal verifies the profiler digest and counts before accepting its report.
 
-The earlier starter repository is not a third authority. It is a donor for
-small implementation slices and historical comparison evidence.
+See the [training API migration](policy.md). Training requires a maturity cutoff. Service credentials and operator votes remain outside the training process.
 
 ## 2. Ownership matrix
 
@@ -29,7 +25,7 @@ small implementation slices and historical comparison evidence.
 | Dagster assets/jobs, Compose, health checks | lifelong platform | all slices |
 | cloud deployment, secrets, TLS, IAM | lifelong platform | production runtime |
 
-## 3. Transfer-ready adapters in version 3.1
+## 3. Integration adapters
 
 ### Feast
 
@@ -49,14 +45,14 @@ copy the implementation.
 `MLflowLocalRegistryTrainer` proves one production-shaped lifecycle:
 
 - finite and non-null feature validation;
-- a time-ordered holdout;
+- a holdout fixed by time with tied clocks grouped and labels mature at the fit cutoff,
 - model signature and input example;
 - feature-list and dataset-manifest logging;
 - registered model version creation;
-- `candidate` and optional `champion` aliases; and
+- version-only lookup without any alias writes from training, and
 - immutable `ModelReleaseManifest` publication.
 
-The lifelong repository should supply its own tracking URI, artifact store,
+Read [Candidate policy](policy.md) for a runnable handoff. The lifelong repository should supply its own tracking URI, artifact store,
 promotion policy, and orchestration schedule.
 
 ### BentoML
@@ -113,7 +109,7 @@ contracts/
 The temporal package should be installed as a versioned dependency:
 
 ```bash
-poetry add --editable ../temporal_mle_data_contract
+python -m pip install -e ../temporal-mle-data-contract
 ```
 
 Do not copy its source modules into the lifelong repository.
@@ -131,8 +127,8 @@ quarterly source release
 → temporal split with matured labels
 → MLflow training and evaluation
 → registered model version
-→ promotion gate
-→ immutable release manifest
+→ immutable candidate manifest
+→ recommendation for independent release review
 ```
 
 ### Real-time serving
@@ -173,15 +169,13 @@ prediction event
 
 Those are not missing data-contract features. They are platform-owned work.
 
-## 7. Exact consolidation procedure
+## 7. Check the handoff
 
-When the current lifelong and starter ZIPs are available together:
+Keep all three checkouts side by side. Run these commands in the Lifelong directory with Python 3.12 or 3.13.
 
-1. inventory every file by capability;
-2. classify each as **adopt**, **adapt**, **retire**, **defer**, or **evidence only**;
-3. map every data/feature duplicate to this package's authority;
-4. preserve working Bento and orchestration code in the lifelong repo;
-5. replace local champion-file logic with the release manifest;
-6. connect Feast, MLflow, Bento, and Evidently through the three contracts;
-7. run M0–M4 gates before adding infrastructure breadth; and
-8. remove README claims without executable evidence.
+```bash
+python3 -ISB tools/check_public_commands.py --batchscope ../batchscope
+python3 -ISB tools/verify_cross_repository_contract.py --repository-1 ../temporal-mle-data-contract
+```
+
+The first command verifies synthetic fixtures and replays the decision log. The second compares the Temporal package pin and shared schemas. For a complete local SDK check, generate the [candidate fixture](policy.md) and follow the paired release instructions in Lifelong’s `evidence/README.md`.

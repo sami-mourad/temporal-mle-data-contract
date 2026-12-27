@@ -1,0 +1,28 @@
+repos:
+  - repo: local
+    hooks:
+      - id: temporal-lint
+        name: Temporal Ruff checks
+        language: system
+        entry: ruff check .
+        pass_filenames: false
+        always_run: true
+      - id: temporal-format
+        name: Temporal formatting
+        language: system
+        entry: ruff format --check .
+        pass_filenames: false
+        always_run: true
+      - id: data-contract
+        name: Standalone data contract without installed packages
+        language: system
+        entry: python -ISB tools/check_data_boundary.py
+        pass_filenames: false
+        always_run: true
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-json
+      - id: detect-private-key
+      - id: check-added-large-files

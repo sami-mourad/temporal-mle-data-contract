@@ -5,7 +5,6 @@
 ```bash
 poetry env use python3.13
 poetry check
-poetry lock
 poetry sync --all-extras
 poetry run python tools/verify_demo_environment.py --profile all
 poetry run python tools/verify_clean_checkout.py
@@ -63,7 +62,7 @@ Accept only when `14_final_feature_snapshot_integrity.parquet` is true.
 ```bash
 poetry run python tools/configure_feast_release.py \
   --feature-snapshot data/demo/end_to_end/13_final_feature_snapshot_table.parquet \
-  --release-id temporal-v3-1-1-local
+  --release-id temporal-v4-0-0-local
 poetry run python tools/verify_feast_release.py
 poetry run pytest tests/test_feast_offline_online_parity.py -vv -rs
 poetry run pytest tests/test_mlflow_registry_integration.py -vv -rs
@@ -71,12 +70,10 @@ poetry run pytest tests/test_bentoml_release_integration.py -vv -rs
 poetry run pytest tests/test_evidently_delayed_monitoring.py -vv -rs
 ```
 
-Then run the complete local handoff on a snapshot with at least eight rows:
+Run the local handoff with a fresh synthetic fixture. Use a new destination for each attempt.
 
 ```bash
-poetry run python examples/local_complete_platform_demo.py \
-  --feature-snapshot data/demo/end_to_end/13_final_feature_snapshot_table.parquet \
-  --output-directory data/demo/platform_release
+poetry run bash tools/run_candidate_demo.sh data/demo/candidate-01
 ```
 
 ## Phase 6 — clean-checkout proof and presentation

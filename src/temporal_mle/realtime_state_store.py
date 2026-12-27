@@ -18,8 +18,8 @@ feature computation.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
-from datetime import datetime
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timezone
 from hashlib import blake2b, sha256
 from typing import Any, Protocol
 
@@ -28,7 +28,9 @@ from .contracts import (
     LabelEventContract,
     PredictionEventContract,
     RealtimeEntityStateContract,
+    SupervisionState,
     TransactionEventContract,
+    utc_naive,
 )
 
 
@@ -58,8 +60,13 @@ class RedisRealtimeStateStore:
         recent_event_retention_seconds: int = 14 * 86_400,
         feature_ttl_seconds: int = 2 * 86_400,
     ) -> None:
-        if zone_count < 1:
-            raise ValueError("zone_count must be positive")
+        if any(
+            type(x) is not int or x < 1
+            for x in (zone_count, recent_event_retention_seconds, feature_ttl_seconds)
+        ):
+            raise ValueError(
+                "zone_count and retention periods must be positive integers"
+            )
         self.client = client
         self.namespace = namespace
         self.zone_count = int(zone_count)
@@ -102,100 +109,126 @@ class RedisRealtimeStateStore:
     def prediction_stream_key(self, zone: str) -> str:
         return self._key(zone, "stream:predictions")
 
+    @staticmethod
+    def _score(instant: datetime) -> float:
+        return utc_naive(instant).replace(tzinfo=timezone.utc).timestamp()
+
+    def _atomic_append(
+        self,
+        entity_id: int | str,
+        enqueue: Callable[[Any, str, dict[str, str]], None],
+        *extra_keys: str,
+    ) -> str:
+        """Watch every read used to advance a maximum, including the TTL cache."""
+        from redis.exceptions import WatchError
+
+        state_key = self._entity_key(entity_id, "state")
+        for _ in range(8):
+            with self.client.pipeline(transaction=True) as pipe:
+                try:
+                    pipe.watch(state_key, *extra_keys)
+                    state = {
+                        self._decode(key): self._decode(item)
+                        for key, item in pipe.hgetall(state_key).items()
+                    }
+                    enqueue(pipe, state_key, state)
+                    return self._decode(pipe.execute()[0])
+                except WatchError:
+                    continue
+        raise RuntimeError("Redis state changed during eight consecutive attempts")
+
+    @staticmethod
+    def _clock(record: Mapping[str, str], key: str) -> datetime:
+        if not record.get(key):
+            return utc_naive(datetime.min.replace(tzinfo=timezone.utc))
+        return utc_naive(datetime.fromisoformat(record[key]))
+
     def append_transaction_events(
         self,
         events: Sequence[TransactionEventContract | Mapping[str, Any]],
     ) -> list[str]:
         """Append events to zone streams and bounded per-entity sorted sets."""
-        stream_ids: list[str] = []
-        for value in events:
-            event = (
-                value
-                if isinstance(value, TransactionEventContract)
-                else TransactionEventContract.model_validate(value)
+        return [
+            self._append_transaction(TransactionEventContract.model_validate(value))
+            for value in events
+        ]
+
+    def _append_transaction(self, event: TransactionEventContract) -> str:
+        zone = self.zone_for_entity(event.entity_id)
+        payload = event.model_dump(mode="json")
+        payload["zone"] = zone
+        serialized = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        event_member = event.transaction_id or sha256(serialized.encode()).hexdigest()
+        recent_key = self._entity_key(event.entity_id, "recent_events")
+
+        def enqueue(pipe: Any, state_key: str, state: dict[str, str]) -> None:
+            watermark = max(
+                self._clock(state, "event_time_watermark"), event.transaction_timestamp
             )
-            zone = self.zone_for_entity(event.entity_id)
-            payload = event.model_dump(mode="json")
-            payload["zone"] = zone
-            serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-            event_member = (
-                event.transaction_id or sha256(serialized.encode()).hexdigest()
+            pipe.multi()
+            pipe.xadd(self.transaction_stream_key(zone), {"payload": serialized})
+            pipe.zadd(
+                recent_key,
+                {
+                    f"{event_member}|{serialized}": self._score(
+                        event.transaction_timestamp
+                    )
+                },
             )
-            score = event.transaction_timestamp.timestamp()
-            state_key = self._entity_key(event.entity_id, "state")
-            existing_state = {
-                self._decode(key): self._decode(item)
-                for key, item in self.client.hgetall(state_key).items()
-            }
-            existing_watermark = (
-                datetime.fromisoformat(existing_state["event_time_watermark"])
-                if existing_state.get("event_time_watermark")
-                else None
-            )
-            event_time_watermark = (
-                max(existing_watermark, event.transaction_timestamp)
-                if existing_watermark is not None
-                else event.transaction_timestamp
-            )
-            pipeline = self.client.pipeline(transaction=True)
-            pipeline.xadd(
-                self.transaction_stream_key(zone),
-                {"payload": serialized},
-            )
-            pipeline.zadd(
-                self._entity_key(event.entity_id, "recent_events"),
-                {f"{event_member}|{serialized}": score},
-            )
-            pipeline.zremrangebyscore(
-                self._entity_key(event.entity_id, "recent_events"),
+            pipe.zremrangebyscore(
+                recent_key,
                 "-inf",
-                score - self.recent_event_retention_seconds,
+                self._score(watermark) - self.recent_event_retention_seconds,
             )
-            pipeline.expire(
-                self._entity_key(event.entity_id, "recent_events"),
-                self.recent_event_retention_seconds,
-            )
-            pipeline.sadd(self._key(zone, "entities"), str(event.entity_id))
-            pipeline.hset(
+            pipe.expire(recent_key, self.recent_event_retention_seconds)
+            pipe.sadd(self._key(zone, "entities"), str(event.entity_id))
+            pipe.hset(
                 state_key,
                 mapping={
                     "entity_id": str(event.entity_id),
                     "zone": zone,
-                    "event_time_watermark": event_time_watermark.isoformat(),
+                    "event_time_watermark": watermark.isoformat(),
                 },
             )
-            results = pipeline.execute()
-            stream_ids.append(self._decode(results[0]))
-        return stream_ids
+
+        return self._atomic_append(event.entity_id, enqueue)
 
     def append_label_events(
         self,
         events: Sequence[LabelEventContract | Mapping[str, Any]],
     ) -> list[str]:
-        stream_ids: list[str] = []
-        for value in events:
-            event = (
-                value
-                if isinstance(value, LabelEventContract)
-                else LabelEventContract.model_validate(value)
-            )
-            zone = self.zone_for_entity(event.entity_id)
-            serialized = event.model_dump_json()
-            pipeline = self.client.pipeline(transaction=True)
-            pipeline.xadd(self.label_stream_key(zone), {"payload": serialized})
-            pipeline.hset(
-                self._entity_key(event.entity_id, "state"),
-                mapping={
-                    "supervision_state": "observed",
-                    "label_available_timestamp": event.label_available_timestamp.isoformat(),
-                    "label_event_reference": sha256(serialized.encode()).hexdigest()[
-                        :24
-                    ],
-                },
-            )
-            results = pipeline.execute()
-            stream_ids.append(self._decode(results[0]))
-        return stream_ids
+        return [
+            self._append_label(LabelEventContract.model_validate(value))
+            for value in events
+        ]
+
+    def _append_label(self, event: LabelEventContract) -> str:
+        zone = self.zone_for_entity(event.entity_id)
+        serialized = event.model_dump_json()
+        reference = sha256(serialized.encode()).hexdigest()[:24]
+
+        def enqueue(pipe: Any, state_key: str, state: dict[str, str]) -> None:
+            prior = self._clock(state, "label_available_timestamp")
+            if (
+                prior == event.label_available_timestamp
+                and state.get("label_event_reference", reference) != reference
+            ):
+                raise ValueError("conflicting labels at equal availability time")
+            pipe.multi()
+            pipe.xadd(self.label_stream_key(zone), {"payload": serialized})
+            if event.label_available_timestamp >= prior:
+                pipe.hset(
+                    state_key,
+                    mapping={
+                        "supervision_state": "observed",
+                        "label_available_timestamp": event.label_available_timestamp.isoformat(),
+                        "label_event_reference": reference,
+                    },
+                )
+
+        return self._atomic_append(event.entity_id, enqueue)
 
     def read_recent_transactions(
         self,
@@ -207,8 +240,8 @@ class RedisRealtimeStateStore:
     ) -> list[dict[str, Any]]:
         entries = self.client.zrangebyscore(
             self._entity_key(entity_id, "recent_events"),
-            start_timestamp.timestamp(),
-            end_timestamp.timestamp(),
+            self._score(start_timestamp),
+            self._score(end_timestamp),
         )
         output: list[dict[str, Any]] = []
         for item in entries:
@@ -225,35 +258,16 @@ class RedisRealtimeStateStore:
         *,
         allow_stale_write: bool = False,
     ) -> str:
-        value = (
-            snapshot
-            if isinstance(snapshot, FeatureSnapshotContract)
-            else FeatureSnapshotContract.model_validate(snapshot)
-        )
-        zone = self.zone_for_entity(value.entity_id)
-        key = self._entity_key(
-            value.entity_id, f"features:{value.feature_service_name}"
-        )
-        existing = {
-            self._decode(name): self._decode(item)
-            for name, item in self.client.hgetall(key).items()
-        }
-        if existing.get("evaluation_timestamp") and not allow_stale_write:
-            existing_timestamp = datetime.fromisoformat(
-                existing["evaluation_timestamp"]
-            )
-            if value.evaluation_timestamp < existing_timestamp:
-                raise ValueError(
-                    "stale feature snapshot cannot replace newer online state"
-                )
-        pipeline = self.client.pipeline(transaction=True)
-        serialized_snapshot = value.model_dump_json()
-        pipeline.xadd(
-            self.feature_stream_key(zone),
-            {"payload": serialized_snapshot},
-        )
-        pipeline.hset(
-            key,
+        value = FeatureSnapshotContract.model_validate(snapshot)
+        return self._publish_latest(
+            value,
+            online_key=self._entity_key(
+                value.entity_id, f"features:{value.feature_service_name}"
+            ),
+            stream_key=self.feature_stream_key(self.zone_for_entity(value.entity_id)),
+            clock_field="evaluation_timestamp",
+            instant=value.evaluation_timestamp,
+            aggregate="latest_feature_evaluation_timestamp",
             mapping={
                 "sample_id": value.sample_id,
                 "entity_id": str(value.entity_id),
@@ -264,19 +278,67 @@ class RedisRealtimeStateStore:
                     else ""
                 ),
                 "feature_schema_version": value.feature_schema_version,
-                "features": json.dumps(value.features, sort_keys=True),
+                "features": json.dumps(value.features, sort_keys=True, allow_nan=False),
             },
+            allow_stale_write=allow_stale_write,
         )
-        pipeline.expire(key, self.feature_ttl_seconds)
-        pipeline.hset(
-            self._entity_key(value.entity_id, "state"),
-            mapping={
-                "latest_feature_evaluation_timestamp": value.evaluation_timestamp.isoformat(),
-                "zone": zone,
-            },
+
+    def _publish_latest(
+        self,
+        value: FeatureSnapshotContract | PredictionEventContract,
+        *,
+        online_key: str,
+        stream_key: str,
+        clock_field: str,
+        instant: datetime,
+        aggregate: str,
+        mapping: dict[str, str],
+        allow_stale_write: bool,
+    ) -> str:
+        """A stale backfill may enter history but never replace the serving value."""
+        serialized = json.dumps(
+            value.model_dump(mode="json"),
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
         )
-        results = pipeline.execute()
-        return self._decode(results[0])
+        digest = sha256(serialized.encode()).hexdigest()
+        maximum = f"max:{online_key}"
+        digest_key = f"digest:{online_key}"
+
+        def enqueue(pipe: Any, state_key: str, state: dict[str, str]) -> None:
+            # Retain the per-service high-water mark after the cache expires.
+            # Check the existing value as well for keys from older writers.
+            raw = pipe.hget(online_key, clock_field)
+            previous = self._clock(state, maximum)
+            if raw:
+                text = self._decode(raw)
+                stamp = json.loads(text) if text.startswith('"') else text
+                previous = max(previous, utc_naive(datetime.fromisoformat(stamp)))
+            if clock_field == "prediction_timestamp":
+                previous = max(previous, self._clock(state, aggregate))
+            if instant == previous and state.get(digest_key, digest) != digest:
+                raise ValueError("conflicting online payload at equal timestamp")
+            if instant < previous and not allow_stale_write:
+                raise ValueError("stale write cannot replace newer online state")
+            pipe.multi()
+            pipe.xadd(stream_key, {"payload": serialized})
+            if instant >= previous:
+                pipe.hset(online_key, mapping=mapping)
+                pipe.expire(online_key, self.feature_ttl_seconds)
+                pipe.hset(
+                    state_key,
+                    mapping={
+                        maximum: instant.isoformat(),
+                        digest_key: digest,
+                        aggregate: max(
+                            instant, self._clock(state, aggregate)
+                        ).isoformat(),
+                        "zone": self.zone_for_entity(value.entity_id),
+                    },
+                )
+
+        return self._atomic_append(value.entity_id, enqueue, online_key)
 
     def read_feature_snapshot(
         self,
@@ -291,6 +353,17 @@ class RedisRealtimeStateStore:
             return None
         decoded = {self._decode(key): self._decode(value) for key, value in raw.items()}
         decoded["features"] = json.loads(decoded["features"])
+        if decoded.get("entity_id") != str(entity_id):
+            raise ValueError("feature entity ID does not match key")
+        # Revalidate serialized cache fields while retaining the public return
+        # format (timestamps as strings, absent anchor as the empty string).
+        FeatureSnapshotContract.model_validate(
+            {
+                **decoded,
+                "feature_service_name": feature_service_name,
+                "event_anchor_timestamp": decoded.get("event_anchor_timestamp") or None,
+            }
+        )
         return decoded
 
     def write_prediction_event(
@@ -299,48 +372,22 @@ class RedisRealtimeStateStore:
         *,
         allow_stale_write: bool = False,
     ) -> str:
-        value = (
-            prediction
-            if isinstance(prediction, PredictionEventContract)
-            else PredictionEventContract.model_validate(prediction)
-        )
-        zone = self.zone_for_entity(value.entity_id)
-        latest_key = self._entity_key(value.entity_id, "latest_prediction")
-        existing = {
-            self._decode(name): self._decode(item)
-            for name, item in self.client.hgetall(latest_key).items()
-        }
-        if existing.get("prediction_timestamp") and not allow_stale_write:
-            existing_timestamp = datetime.fromisoformat(
-                json.loads(existing["prediction_timestamp"])
-            )
-            if value.prediction_timestamp < existing_timestamp:
-                raise ValueError("stale prediction cannot replace newer online state")
-        serialized_prediction = value.model_dump_json()
-        pipeline = self.client.pipeline(transaction=True)
-        pipeline.xadd(
-            self.prediction_stream_key(zone),
-            {"payload": serialized_prediction},
-        )
-        pipeline.hset(
-            latest_key,
+        value = PredictionEventContract.model_validate(prediction)
+        return self._publish_latest(
+            value,
+            online_key=self._entity_key(value.entity_id, "latest_prediction"),
+            stream_key=self.prediction_stream_key(
+                self.zone_for_entity(value.entity_id)
+            ),
+            clock_field="prediction_timestamp",
+            instant=value.prediction_timestamp,
+            aggregate="latest_prediction_timestamp",
             mapping={
-                key: json.dumps(item, default=self._json_default)
+                key: json.dumps(item, default=self._json_default, allow_nan=False)
                 for key, item in value.model_dump().items()
             },
+            allow_stale_write=allow_stale_write,
         )
-        pipeline.expire(
-            latest_key,
-            self.feature_ttl_seconds,
-        )
-        pipeline.hset(
-            self._entity_key(value.entity_id, "state"),
-            mapping={
-                "latest_prediction_timestamp": value.prediction_timestamp.isoformat()
-            },
-        )
-        results = pipeline.execute()
-        return self._decode(results[0])
 
     def read_entity_state(self, entity_id: int | str) -> RealtimeEntityStateContract:
         raw = self.client.hgetall(self._entity_key(entity_id, "state"))
@@ -363,7 +410,9 @@ class RedisRealtimeStateStore:
                 if decoded.get("latest_prediction_timestamp")
                 else None
             ),
-            supervision_state=decoded.get("supervision_state", "pending"),
+            supervision_state=SupervisionState(
+                decoded.get("supervision_state", "pending")
+            ),
             label_available_timestamp=(
                 datetime.fromisoformat(decoded["label_available_timestamp"])
                 if decoded.get("label_available_timestamp")
@@ -378,6 +427,12 @@ class RedisRealtimeStateStore:
         last_id: str,
         count: int = 10_000,
     ) -> list[tuple[str, dict[str, Any]]]:
+        def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            obj = dict(pairs)
+            if len(pairs) != len(obj):
+                raise ValueError("duplicate JSON key in stream payload")
+            return obj
+
         response = self.client.xread({stream_key: last_id}, count=count)
         output: list[tuple[str, dict[str, Any]]] = []
         for _, entries in response:
@@ -386,6 +441,10 @@ class RedisRealtimeStateStore:
                     self._decode(key): self._decode(value)
                     for key, value in fields.items()
                 }
-                payload = json.loads(decoded_fields["payload"])
+                payload = json.loads(
+                    decoded_fields["payload"], object_pairs_hook=unique_object
+                )
+                if not isinstance(payload, dict) or "entity_id" not in payload:
+                    raise ValueError("expected stream object with entity_id")
                 output.append((self._decode(stream_id), payload))
         return output

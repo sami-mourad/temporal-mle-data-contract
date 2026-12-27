@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from .evidence import utc_instant, utc_series, validate_numeric
+
 
 class DelayedSupervisionMonitoringBuilder:
     """Join predictions to label events without treating pending as negative."""
@@ -50,20 +52,29 @@ class DelayedSupervisionMonitoringBuilder:
             raise ValueError(
                 f"label table is missing columns: {sorted(missing_labels)}"
             )
+        if predictions.empty:
+            raise ValueError("prediction population cannot be empty")
+        if (
+            predictions[sample_id_column].isna().any()
+            or labels[sample_id_column].isna().any()
+        ):
+            raise ValueError("sample identifiers cannot be null")
+        validate_numeric(predictions["fraud_probability"])
+        if not predictions["fraud_probability"].between(0, 1).all():
+            raise ValueError("fraud_probability must be in [0, 1]")
+        if predictions["decision"].isna().any() or not pd.api.types.is_bool_dtype(
+            predictions["decision"]
+        ):
+            raise ValueError("decision must be a boolean")
         if predictions[sample_id_column].duplicated().any():
             raise ValueError("prediction sample identifiers must be unique")
         if labels[sample_id_column].duplicated().any():
             raise ValueError("label sample identifiers must be unique")
 
-        cutoff = pd.Timestamp(monitoring_cutoff)
-        if cutoff.tzinfo is None:
-            cutoff = cutoff.tz_localize("UTC")
-        else:
-            cutoff = cutoff.tz_convert("UTC")
+        cutoff = utc_instant(monitoring_cutoff)
         label_table = labels.copy()
-        label_table[label_available_timestamp_column] = pd.to_datetime(
-            label_table[label_available_timestamp_column],
-            utc=True,
+        label_table[label_available_timestamp_column] = utc_series(
+            label_table[label_available_timestamp_column], allow_pending=True
         )
         joined = predictions.merge(
             label_table[
@@ -77,6 +88,14 @@ class DelayedSupervisionMonitoringBuilder:
             how="left",
             validate="one_to_one",
         )
+        if "evaluation_timestamp" in joined:
+            clock = utc_series(joined["evaluation_timestamp"])
+            if (clock > cutoff).any() or (
+                joined[label_available_timestamp_column] < clock
+            ).any():
+                raise ValueError(
+                    "evaluation after cutoff or label available before evaluation"
+                )
         joined["label_is_mature"] = joined[label_available_timestamp_column].notna() & (
             joined[label_available_timestamp_column] <= cutoff
         )
@@ -104,6 +123,8 @@ class DelayedSupervisionMonitoringBuilder:
             raise ValueError(
                 f"mature labels cannot be mapped to binary targets: {unknown}"
             )
+        if not mapped[joined["label_is_mature"]].isin([0, 1]).all():
+            raise ValueError("mapped targets must be binary")
         joined["target"] = mapped.where(joined["label_is_mature"], pd.NA).astype(
             "Int64"
         )
@@ -124,6 +145,8 @@ class DelayedSupervisionMonitoringBuilder:
             roc_auc_score,
         )
 
+        if population.empty:
+            raise ValueError("prediction population cannot be empty")
         mature = population.loc[population["label_is_mature"]].copy()
         result: dict[str, float | int | None] = {
             "prediction_count": len(population),
@@ -185,6 +208,13 @@ class DelayedSupervisionMonitoringBuilder:
             raise ValueError(
                 f"monitoring feature columns are missing: {sorted(missing)}"
             )
+        if len(feature_columns) != len(set(feature_columns)):
+            raise ValueError("monitoring feature columns must be unique")
+        for population in (reference_population, current_population):
+            if population.empty:
+                raise ValueError("monitoring population cannot be empty")
+            for feature in feature_columns:
+                validate_numeric(population[feature])
         output = Path(output_directory)
         output.mkdir(parents=True, exist_ok=True)
 
@@ -302,6 +332,6 @@ class DelayedSupervisionMonitoringBuilder:
             "reference_id": reference_id,
         }
         summary_path = output / "monitoring_summary.json"
-        summary_path.write_text(json.dumps(summary, indent=2, default=str))
+        summary_path.write_text(json.dumps(summary, indent=2, allow_nan=False))
         results["summary"] = summary_path
         return results

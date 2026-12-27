@@ -81,6 +81,14 @@ class TemporalMLEDataLayerOrchestrator:
         if persist:
             if self.historical_repository is None:
                 raise ValueError("persist=True requires historical_repository")
+            for report in (transaction_report, segment_report, label_report):
+                if not report.successful:
+                    failed = [
+                        check.check_name for check in report.checks if not check.success
+                    ]
+                    raise ValueError(
+                        f"{report.asset_name} failed validation: {failed or ['empty batch']}"
+                    )
             self.historical_repository.create_schema()
             segment_records = self._records_from_polars(
                 segments,
@@ -104,13 +112,18 @@ class TemporalMLEDataLayerOrchestrator:
                 label_events,
                 rename={preparer.entity_column: "entity_id"},
             )
-            self.historical_repository.write_segment_metadata(segment_records)
-            # Cold-start source is assigned to a dedicated historical zone.
-            self.historical_repository.write_transaction_events(
-                transaction_records,
-                zone="cold-start",
-            )
-            self.historical_repository.write_label_events(label_records)
+            with self.historical_repository.engine.begin() as connection:
+                self.historical_repository.write_segment_metadata(
+                    segment_records, connection=connection
+                )
+                self.historical_repository.write_transaction_events(
+                    transaction_records,
+                    zone="cold-start",
+                    connection=connection,
+                )
+                self.historical_repository.write_label_events(
+                    label_records, connection=connection
+                )
 
         return {
             **artifacts,

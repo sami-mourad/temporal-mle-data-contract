@@ -26,7 +26,6 @@ Finalize `pyproject.toml` first. Then run:
 ```bash
 poetry env use python3.13
 poetry check
-poetry lock
 poetry sync --all-extras
 poetry run python tools/verify_demo_environment.py --profile all
 ```
@@ -96,7 +95,7 @@ Generate the release contract after the final feature snapshot exists:
 ```bash
 poetry run python tools/configure_feast_release.py \
   --feature-snapshot data/demo/end_to_end/13_final_feature_snapshot_table.parquet \
-  --release-id temporal-v3-1-1-local
+  --release-id temporal-v4-0-0-local
 
 poetry run python tools/verify_feast_release.py
 

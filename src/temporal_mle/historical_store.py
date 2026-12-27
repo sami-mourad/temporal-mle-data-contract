@@ -30,12 +30,26 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    and_,
     create_engine,
     delete,
     insert,
     select,
+    update,
 )
-from sqlalchemy.engine import Engine
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import Connection, Engine
+
+from .contracts import (
+    FeatureSnapshotContract,
+    HistoricalBatchManifestContract,
+    LabelEventContract,
+    PredictionEventContract,
+    TransactionEventContract,
+    stream_position,
+    validate_watermark,
+)
 
 
 class HistoricalPostgreSQLRepository:
@@ -214,6 +228,7 @@ class HistoricalPostgreSQLRepository:
             HistoricalPostgreSQLRepository._canonical_payload(record),
             sort_keys=True,
             separators=(",", ":"),
+            allow_nan=False,
         )
         return f"{prefix}:{sha256(payload.encode()).hexdigest()[:32]}"
 
@@ -228,26 +243,79 @@ class HistoricalPostgreSQLRepository:
         """Portable deterministic upsert used by the no-Docker reference path."""
         if not records:
             return 0
-        owns_connection = connection is None
-        context = self.engine.begin() if owns_connection else None
-        conn = context.__enter__() if context is not None else connection
-        try:
-            for record in records:
-                predicate = None
-                for column in conflict_columns:
-                    condition = table.c[column] == record[column]
-                    predicate = (
-                        condition if predicate is None else predicate & condition
-                    )
-                conn.execute(delete(table).where(predicate))
-            conn.execute(insert(table), records)
-            if context is not None:
-                context.__exit__(None, None, None)
-            return len(records)
-        except Exception as error:
-            if context is not None:
-                context.__exit__(type(error), error, error.__traceback__)
-            raise
+        if not conflict_columns:
+            raise ValueError("a replacement requires conflict keys")
+        if connection is None:
+            with self.engine.begin() as owned:
+                return self._replace_rows(
+                    table, records, conflict_columns=conflict_columns, connection=owned
+                )
+        for record in records:
+            predicate = and_(
+                *(table.c[column] == record[column] for column in conflict_columns)
+            )
+            connection.execute(delete(table).where(predicate))
+        connection.execute(insert(table), records)
+        return len(records)
+
+    @staticmethod
+    def _insert_once(table: Table, connection: Connection):
+        if connection.dialect.name == "postgresql":
+            return pg_insert(table)
+        if connection.dialect.name == "sqlite":
+            return sqlite_insert(table)
+        raise NotImplementedError("historical writes require PostgreSQL or SQLite")
+
+    def _append_rows(
+        self,
+        table: Table,
+        records: Sequence[dict[str, Any]],
+        *,
+        identity: str,
+        connection: Connection | None,
+    ) -> int:
+        """Keep the original accepted row on replay. A key is not a revision."""
+        if not records:
+            return 0
+        if connection is None:
+            with self.engine.begin() as conn:
+                return self._append_rows(
+                    table, records, identity=identity, connection=conn
+                )
+        statement = self._insert_once(table, connection).on_conflict_do_nothing(
+            index_elements=[identity]
+        )
+        inserted = 0
+        for record in records:
+            if connection.execute(statement, record).rowcount == 1:
+                inserted += 1
+                continue
+            prior = (
+                connection.execute(
+                    select(table).where(table.c[identity] == record[identity])
+                )
+                .mappings()
+                .one()
+            )
+
+            # Ignore wall-clock defaults. Transaction payload still binds any
+            # explicitly supplied ingestion time.
+            def content(row: Mapping[str, Any]) -> str:
+                return json.dumps(
+                    self._canonical_payload(
+                        {
+                            key: value
+                            for key, value in row.items()
+                            if key not in ("created_timestamp", "ingestion_timestamp")
+                        }
+                    ),
+                    sort_keys=True,
+                    allow_nan=False,
+                )
+
+            if content(dict(prior)) != content(record):
+                raise ValueError(f"conflicting {table.name} content for {identity}")
+        return inserted
 
     def write_transaction_events(
         self,
@@ -258,7 +326,10 @@ class HistoricalPostgreSQLRepository:
     ) -> int:
         now = self._utcnow_naive()
         rows = []
-        for raw in records:
+        for record in records:
+            raw = TransactionEventContract.model_validate(record).model_dump(
+                exclude_unset=True
+            )
             payload = self._canonical_payload(raw)
             event_id = str(raw.get("transaction_id") or self._identifier("tx", raw))
             rows.append(
@@ -274,10 +345,10 @@ class HistoricalPostgreSQLRepository:
                     "payload": payload,
                 }
             )
-        return self._replace_rows(
+        return self._append_rows(
             self.transaction_events,
             rows,
-            conflict_columns=["transaction_event_id"],
+            identity="transaction_event_id",
             connection=connection,
         )
 
@@ -288,7 +359,16 @@ class HistoricalPostgreSQLRepository:
         connection: Any | None = None,
     ) -> int:
         rows = []
-        for raw in records:
+        for record in records:
+            # Cold-start labels can include a source ID and simulated delay.
+            core = LabelEventContract.model_validate(
+                {
+                    key: val
+                    for key, val in record.items()
+                    if key not in ("label_event_id", "simulated_review_delay_days")
+                }
+            )
+            raw = {**record, **core.model_dump(exclude_unset=True)}
             event_id = str(raw.get("label_event_id") or self._identifier("label", raw))
             rows.append(
                 {
@@ -307,10 +387,10 @@ class HistoricalPostgreSQLRepository:
                     "payload": self._canonical_payload(raw),
                 }
             )
-        return self._replace_rows(
+        return self._append_rows(
             self.label_events,
             rows,
-            conflict_columns=["label_event_id"],
+            identity="label_event_id",
             connection=connection,
         )
 
@@ -332,12 +412,15 @@ class HistoricalPostgreSQLRepository:
                 "features": self._canonical_payload(raw["features"]),
                 "created_timestamp": raw.get("created_timestamp") or now,
             }
-            for raw in records
+            for raw in (
+                FeatureSnapshotContract.model_validate(record).model_dump()
+                for record in records
+            )
         ]
-        return self._replace_rows(
+        return self._append_rows(
             self.feature_snapshots,
             rows,
-            conflict_columns=["sample_id"],
+            identity="sample_id",
             connection=connection,
         )
 
@@ -362,12 +445,15 @@ class HistoricalPostgreSQLRepository:
                 "feature_schema_version": str(raw["feature_schema_version"]),
                 "payload": self._canonical_payload(raw),
             }
-            for raw in records
+            for raw in (
+                PredictionEventContract.model_validate(record).model_dump()
+                for record in records
+            )
         ]
-        return self._replace_rows(
+        return self._append_rows(
             self.prediction_events,
             rows,
-            conflict_columns=["prediction_id"],
+            identity="prediction_id",
             connection=connection,
         )
 
@@ -408,13 +494,28 @@ class HistoricalPostgreSQLRepository:
         *,
         connection: Any | None = None,
     ) -> int:
-        row = dict(manifest)
-        row["payload"] = self._canonical_payload(manifest)
-        return self._replace_rows(
-            self.batch_manifests,
-            [row],
-            conflict_columns=["batch_id"],
-            connection=connection,
+        value = HistoricalBatchManifestContract.model_validate(manifest)
+        row = value.model_dump(exclude={"expected_watermark"})
+        # The JSON payload also records all starting cursors without a table migration.
+        row["payload"] = value.model_dump(mode="json")
+        if connection is None:
+            with self.engine.begin() as conn:
+                return self.write_batch_manifest(manifest, connection=conn)
+        connection.execute(insert(self.batch_manifests), row)
+        return 1
+
+    def read_batch_manifest(
+        self, batch_id: str, *, connection: Connection
+    ) -> HistoricalBatchManifestContract | None:
+        payload = connection.scalar(
+            select(self.batch_manifests.c.payload).where(
+                self.batch_manifests.c.batch_id == batch_id
+            )
+        )
+        return (
+            HistoricalBatchManifestContract.model_validate(payload)
+            if payload is not None
+            else None
         )
 
     def get_watermark(self, *, source_name: str, zone: str) -> dict[str, str]:
@@ -448,28 +549,48 @@ class HistoricalPostgreSQLRepository:
         *,
         source_name: str,
         zone: str,
+        expected: Mapping[str, str],
         last_transaction_stream_id: str,
         last_label_stream_id: str,
-        last_feature_stream_id: str = "0-0",
-        last_prediction_stream_id: str = "0-0",
-        connection: Any | None = None,
-    ) -> None:
-        self._replace_rows(
-            self.ingestion_watermarks,
-            [
-                {
-                    "source_name": source_name,
-                    "zone": zone,
-                    "last_transaction_stream_id": last_transaction_stream_id,
-                    "last_label_stream_id": last_label_stream_id,
-                    "last_feature_stream_id": last_feature_stream_id,
-                    "last_prediction_stream_id": last_prediction_stream_id,
-                    "updated_timestamp": self._utcnow_naive(),
-                }
-            ],
-            conflict_columns=["source_name", "zone"],
-            connection=connection,
+        last_feature_stream_id: str,
+        last_prediction_stream_id: str,
+        connection: Connection,
+    ) -> bool:
+        """Claim a four-stream range in the same transaction as all outputs.
+
+        A concurrent writer can win initialization, so use a conflict-safe insert
+        followed by a conditional UPDATE. The row stays locked through commit.
+        """
+        prior = dict(expected)
+        following = {
+            "last_transaction_stream_id": last_transaction_stream_id,
+            "last_label_stream_id": last_label_stream_id,
+            "last_feature_stream_id": last_feature_stream_id,
+            "last_prediction_stream_id": last_prediction_stream_id,
+        }
+        validate_watermark(prior)
+        validate_watermark(following)
+        if any(
+            stream_position(value) < stream_position(prior[key])
+            for key, value in following.items()
+        ):
+            raise ValueError("stream watermark cannot regress")
+        table = self.ingestion_watermarks
+        identity = {"source_name": source_name, "zone": zone}
+        initial = self._insert_once(table, connection)
+        connection.execute(
+            initial.values(
+                **identity, updated_timestamp=self._utcnow_naive()
+            ).on_conflict_do_nothing(index_elements=["source_name", "zone"])
         )
+        claimed = connection.execute(
+            update(table)
+            .where(
+                *(table.c[key] == value for key, value in {**identity, **prior}.items())
+            )
+            .values(**following, updated_timestamp=self._utcnow_naive())
+        )
+        return claimed.rowcount == 1
 
     def table_dataframe(self, table_name: str) -> pl.DataFrame:
         table = self.metadata.tables.get(

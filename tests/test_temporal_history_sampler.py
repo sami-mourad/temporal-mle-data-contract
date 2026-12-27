@@ -165,7 +165,9 @@ def test_phase_balanced_sample_has_exact_requested_masses() -> None:
     assert detection.height == 12
     assert combined.height == 20
     phase_counts = combined.group_by("sample_phase").len().sort("sample_phase")
-    assert dict(zip(phase_counts["sample_phase"], phase_counts["len"])) == {
+    assert dict(
+        zip(phase_counts["sample_phase"], phase_counts["len"], strict=True)
+    ) == {
         "detection": 12,
         "historical": 8,
     }

@@ -4,10 +4,9 @@ This module is intentionally not a general AutoML framework.  It proves the
 minimum production-shaped model lifecycle consumed by the lifelong platform:
 
 * deterministic feature/target validation;
-* a time-ordered holdout when an evaluation timestamp is available;
+* a chronological holdout with explicit label availability and review cutoff;
 * model, signature, parameters, metrics, and dataset manifest logging;
-* registered model creation;
-* explicit candidate/champion aliases; and
+* immutable candidate registration without alias writes; and
 * an immutable release manifest for BentoML or another serving authority.
 """
 
@@ -17,12 +16,15 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import numpy as np
 import pandas as pd
 
+from .evidence import utc_instant, utc_series, validate_numeric
 from .release_contracts import ModelReleaseManifest, TrainingDatasetManifest
 
 
@@ -55,10 +57,10 @@ class MLflowLocalRegistryTrainer:
         self.experiment_name = experiment_name
         self.registered_model_name = registered_model_name
         mlflow.set_tracking_uri(tracking_uri)
-        self.client = MlflowClient(tracking_uri=tracking_uri)
-        existing = self.client.get_experiment_by_name(experiment_name)
+        self._client = MlflowClient(tracking_uri=tracking_uri)
+        existing = self._client.get_experiment_by_name(experiment_name)
         if existing is None:
-            self.experiment_id = self.client.create_experiment(
+            self.experiment_id = self._client.create_experiment(
                 experiment_name,
                 artifact_location=self.artifact_root.as_uri(),
             )
@@ -79,89 +81,126 @@ class MLflowLocalRegistryTrainer:
         *,
         feature_columns: Sequence[str],
         target_column: str,
-        timestamp_column: str | None,
+        timestamp_column: str,
     ) -> None:
-        missing = set(feature_columns) | {target_column}
-        if timestamp_column:
-            missing.add(timestamp_column)
-        missing -= set(frame.columns)
+        missing = (set(feature_columns) | {target_column, timestamp_column}) - set(
+            frame.columns
+        )
         if missing:
             raise ValueError(f"training table is missing columns: {sorted(missing)}")
-        if not feature_columns:
-            raise ValueError("feature_columns cannot be empty")
-        if frame.empty:
-            raise ValueError("training table cannot be empty")
-        if frame[target_column].isna().any():
-            raise ValueError("target column cannot contain nulls")
-        if frame[target_column].nunique() < 2:
-            raise ValueError("target column must contain at least two classes")
-        feature_frame = frame.loc[:, list(feature_columns)]
-        if feature_frame.isna().any().any():
-            raise ValueError("model feature columns cannot contain nulls")
-        unsupported = [
-            name
-            for name in feature_columns
-            if not pd.api.types.is_numeric_dtype(feature_frame[name])
-            and not pd.api.types.is_bool_dtype(feature_frame[name])
-        ]
-        if unsupported:
-            raise ValueError(
-                f"only numeric/bool model features are supported: {unsupported}"
-            )
-        if timestamp_column and not pd.api.types.is_datetime64_any_dtype(
-            frame[timestamp_column]
-        ):
-            raise ValueError("timestamp_column must be a pandas datetime dtype")
+        if not frame.columns.is_unique or frame.empty:
+            raise ValueError("training requires rows and unique column names")
+        if not feature_columns or len(set(feature_columns)) != len(feature_columns):
+            raise ValueError("feature_columns must be nonempty and unique")
+        if {
+            target_column,
+            timestamp_column,
+            "label_value",
+            "final_outcome",
+        }.intersection(feature_columns):
+            raise ValueError("outcome or evaluation clock cannot be a model feature")
+        for name in feature_columns:
+            validate_numeric(frame[name])
+        utc_series(frame[timestamp_column])
 
     @staticmethod
     def _time_ordered_split(
         frame: pd.DataFrame,
         *,
         target_column: str,
-        timestamp_column: str | None,
+        timestamp_column: str,
         validation_fraction: float,
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
-        """Return a strict prefix/suffix split with both classes in training.
+        """Freeze the validation suffix before observing any outcomes.
 
-        The split boundary may move later than the requested fraction when the
-        earlier prefix does not yet contain every target class.  Rows are never
-        moved individually across the boundary, so every training timestamp
-        remains earlier than or equal to every validation timestamp.
+        All rows tied at the requested boundary enter validation. Fitting
+        eligibility and class support are checked only *after* this cut.
         """
-        if not 0.1 <= validation_fraction <= 0.5:
+        del target_column
+        if (
+            type(validation_fraction) not in (int, float)
+            or not 0.1 <= validation_fraction <= 0.5
+        ):
             raise ValueError("validation_fraction must be between 0.1 and 0.5")
-        ordered = (
-            frame.sort_values(timestamp_column, kind="stable")
-            if timestamp_column
-            else frame.sort_index(kind="stable")
-        ).reset_index(drop=True)
-        if len(ordered) < 2:
+        if len(frame) < 2:
             raise ValueError("at least two rows are required for a holdout split")
-        all_classes = set(ordered[target_column].tolist())
-        desired = max(
-            1,
-            min(len(ordered) - 1, int(len(ordered) * (1 - validation_fraction))),
+        ordered = frame.copy()
+        ordered[timestamp_column] = utc_series(ordered[timestamp_column])
+        ordered = ordered.sort_values(timestamp_column, kind="stable").reset_index(
+            drop=True
         )
-        split_at = next(
-            (
-                index
-                for index in range(desired, len(ordered))
-                if set(ordered.iloc[:index][target_column].tolist()) == all_classes
-                and index < len(ordered)
-            ),
-            None,
+        desired = max(1, int(len(ordered) * (1 - validation_fraction)))
+        first_validation = ordered[timestamp_column].iloc[desired]
+        prefix = ordered[timestamp_column] < first_validation
+        if not prefix.any():
+            raise ValueError("no strict time-ordered holdout before the tied boundary")
+        return ordered.loc[prefix].copy(), ordered.loc[~prefix].copy()
+
+    @classmethod
+    def _mature_partitions(
+        cls,
+        frame: pd.DataFrame,
+        *,
+        target_column: str,
+        timestamp_column: str,
+        entity_column: str,
+        label_available_timestamp_column: str,
+        label_maturity_cutoff: datetime,
+        validation_fraction: float,
+    ) -> tuple[pd.DataFrame, pd.DataFrame, pd.Timestamp, int]:
+        cutoff = utc_instant(label_maturity_cutoff)
+        if entity_column not in frame or label_available_timestamp_column not in frame:
+            raise ValueError("entity and label availability columns are required")
+        if (
+            len(
+                {
+                    entity_column,
+                    target_column,
+                    timestamp_column,
+                    label_available_timestamp_column,
+                }
+            )
+            != 4
+        ):
+            raise ValueError(
+                "entity, target, evaluation and availability columns must be distinct"
+            )
+        frame = frame.copy()
+        frame[timestamp_column] = utc_series(frame[timestamp_column])
+        if (
+            frame[entity_column].isna().any()
+            or frame.duplicated([entity_column, timestamp_column]).any()
+        ):
+            raise ValueError(
+                "entity and evaluation timestamp must identify a unique case"
+            )
+        if (frame[timestamp_column] > cutoff).any():
+            raise ValueError("evaluation timestamp is after the review cutoff")
+        frame[label_available_timestamp_column] = utc_series(
+            frame[label_available_timestamp_column], allow_pending=True
         )
-        if split_at is None:
-            raise ValueError(
-                "no strict time-ordered holdout leaves every class in training"
-            )
-        train = ordered.iloc[:split_at].copy()
-        validation = ordered.iloc[split_at:].copy()
-        if train.empty or validation.empty:
-            raise ValueError(
-                "training and validation partitions must both be non-empty"
-            )
-        return train, validation
+        if (frame[label_available_timestamp_column] < frame[timestamp_column]).any():
+            raise ValueError("label availability precedes evaluation")
+        train, validation = cls._time_ordered_split(
+            frame.sort_values([timestamp_column, entity_column]),
+            target_column=target_column,
+            timestamp_column=timestamp_column,
+            validation_fraction=validation_fraction,
+        )
+        fit_cutoff = train[timestamp_column].max()
+        eligible = train[label_available_timestamp_column] <= fit_cutoff
+        pending = int((~eligible).sum())
+        train = train.loc[eligible].copy()
+        if not (validation[label_available_timestamp_column] <= cutoff).all():
+            raise ValueError("hold: validation cohort has pending outcomes")
+        for name, partition in (("training", train), ("validation", validation)):
+            labels = partition[target_column]
+            validate_numeric(labels)
+            if not labels.isin([0, 1]).all():
+                raise ValueError(f"{name} target must be binary 0 or 1")
+            if labels.nunique() != 2:
+                raise ValueError(f"hold: {name} needs both classes at the frozen cut")
+        return train, validation, fit_cutoff, pending
 
     def train_register_release(
         self,
@@ -173,16 +212,16 @@ class MLflowLocalRegistryTrainer:
         feature_service_name: str,
         output_directory: str | Path,
         entity_column: str = "AlertID",
-        evaluation_timestamp_column: str | None = "evaluation_timestamp",
+        evaluation_timestamp_column: str = "evaluation_timestamp",
+        label_available_timestamp_column: str = "label_available_timestamp",
+        label_maturity_cutoff: datetime,
         decision_threshold: float = 0.5,
         validation_fraction: float = 0.25,
-        candidate_alias: str = "candidate",
-        promote_to_champion: bool = False,
         code_revision: str | None = None,
         run_tags: Mapping[str, str] | None = None,
         model_parameters: Mapping[str, Any] | None = None,
     ) -> TrainedModelResult:
-        """Train, log, register, alias, and emit one immutable release manifest."""
+        """Register a versioned candidate only. An independent owner controls activation."""
         import mlflow
         import mlflow.sklearn
         from mlflow.models import infer_signature
@@ -197,9 +236,16 @@ class MLflowLocalRegistryTrainer:
             roc_auc_score,
         )
 
-        if not 0.0 <= decision_threshold <= 1.0:
+        if (
+            type(decision_threshold) not in (int, float)
+            or not 0.0 <= decision_threshold <= 1.0
+        ):
             raise ValueError("decision_threshold must be in [0, 1]")
         feature_columns = tuple(feature_columns)
+        if {entity_column, label_available_timestamp_column}.intersection(
+            feature_columns
+        ):
+            raise ValueError("entity and availability columns cannot be features")
         self._validate_training_frame(
             training_table,
             feature_columns=feature_columns,
@@ -207,16 +253,14 @@ class MLflowLocalRegistryTrainer:
             timestamp_column=evaluation_timestamp_column,
         )
 
-        ordered = (
-            training_table.sort_values(evaluation_timestamp_column, kind="stable")
-            if evaluation_timestamp_column
-            else training_table.sort_index(kind="stable")
-        ).reset_index(drop=True)
-        train, validation = self._time_ordered_split(
-            ordered,
+        train, validation, fit_cutoff, pending = self._mature_partitions(
+            training_table,
             target_column=target_column,
+            entity_column=entity_column,
             timestamp_column=evaluation_timestamp_column,
             validation_fraction=validation_fraction,
+            label_available_timestamp_column=label_available_timestamp_column,
+            label_maturity_cutoff=label_maturity_cutoff,
         )
 
         x_train = train.loc[:, feature_columns].astype(float)
@@ -234,6 +278,13 @@ class MLflowLocalRegistryTrainer:
         model = LogisticRegression(**parameters)
         model.fit(x_train, y_train)
         validation_probability = model.predict_proba(x_validation)[:, 1]
+        if (
+            not np.isfinite(validation_probability).all()
+            or not ((validation_probability >= 0) & (validation_probability <= 1)).all()
+        ):
+            raise ValueError(
+                "computed validation probabilities must be finite and in [0, 1]"
+            )
         validation_decision = validation_probability >= float(decision_threshold)
 
         metrics: dict[str, float] = {
@@ -265,47 +316,48 @@ class MLflowLocalRegistryTrainer:
                 average_precision_score(y_validation, validation_probability)
             )
 
+        if not all(np.isfinite(value) for value in metrics.values()):
+            raise ValueError("computed validation metrics must be finite")
         output = Path(output_directory)
         output.mkdir(parents=True, exist_ok=True)
+        observed = pd.concat([train, validation], ignore_index=True)
         dataset_hash = self._frame_content_hash(
-            ordered,
+            observed,
             [
-                *([entity_column] if entity_column in ordered.columns else []),
-                *(
-                    [evaluation_timestamp_column]
-                    if evaluation_timestamp_column
-                    and evaluation_timestamp_column in ordered.columns
-                    else []
-                ),
+                entity_column,
+                evaluation_timestamp_column,
+                label_available_timestamp_column,
                 *feature_columns,
                 target_column,
             ],
         )
         dataset_manifest = TrainingDatasetManifest(
             dataset_uri="in_memory://training_table",
-            row_count=len(ordered),
+            row_count=len(observed),
             feature_count=len(feature_columns),
             feature_columns=feature_columns,
             target_column=target_column,
             entity_column=entity_column,
-            evaluation_timestamp_column=(evaluation_timestamp_column or "not_provided"),
+            evaluation_timestamp_column=evaluation_timestamp_column,
             feature_schema_version=feature_schema_version,
-            split_policy=(
-                f"time_ordered_tail_{validation_fraction:.3f}"
-                if evaluation_timestamp_column
-                else f"stable_index_tail_{validation_fraction:.3f}"
-            ),
+            split_policy=f"time_ordered_tail_{validation_fraction:.3f}_ties_in_validation",
+            label_maturity_cutoff=fit_cutoff.to_pydatetime(),
             content_sha256=dataset_hash,
         )
         dataset_manifest_path = output / "training_dataset_manifest.json"
-        dataset_manifest_path.write_text(dataset_manifest.model_dump_json(indent=2))
+        with dataset_manifest_path.open("x", encoding="utf-8") as stream:
+            stream.write(dataset_manifest.model_dump_json(indent=2))
 
         mlflow.set_tracking_uri(self.tracking_uri)
         tags = {
+            **dict(run_tags or {}),
+            "aliases_published": "false",
+            "pending_training_rows": str(pending),
+            "label_available_timestamp_column": label_available_timestamp_column,
+            "review_cutoff": utc_instant(label_maturity_cutoff).isoformat(),
             "feature_schema_version": feature_schema_version,
             "feature_service_name": feature_service_name,
             "temporal_contract": "event_anchor_delayed_supervision_v3_1",
-            **dict(run_tags or {}),
         }
         with mlflow.start_run(experiment_id=self.experiment_id, tags=tags) as run:
             mlflow.log_params(
@@ -336,7 +388,7 @@ class MLflowLocalRegistryTrainer:
             )
             run_id = run.info.run_id
 
-        versions = self.client.search_model_versions(
+        versions = self._client.search_model_versions(
             f"name='{self.registered_model_name}'",
             order_by=["version_number DESC"],
         )
@@ -344,28 +396,12 @@ class MLflowLocalRegistryTrainer:
             version for version in versions if version.run_id == run_id
         )
         version_number = int(registered_version.version)
-        self.client.set_registered_model_alias(
-            self.registered_model_name,
-            candidate_alias,
-            str(version_number),
-        )
-        champion_alias = None
-        if promote_to_champion:
-            champion_alias = "champion"
-            self.client.set_registered_model_alias(
-                self.registered_model_name,
-                champion_alias,
-                str(version_number),
-            )
-
         release = ModelReleaseManifest(
             release_id=f"temporal-demo-{uuid4().hex[:12]}",
             registered_model_name=self.registered_model_name,
             model_version=version_number,
             mlflow_run_id=run_id,
             mlflow_model_uri=f"models:/{self.registered_model_name}/{version_number}",
-            candidate_alias=candidate_alias,
-            champion_alias=champion_alias,
             feature_service_name=feature_service_name,
             feature_schema_version=feature_schema_version,
             decision_threshold=decision_threshold,
@@ -374,17 +410,12 @@ class MLflowLocalRegistryTrainer:
             metrics=metrics,
             tags=tags,
         )
-        release_path = release.write_json(output / "model_release_manifest.json")
         predictions = validation.loc[
             :,
             [
-                *([entity_column] if entity_column in validation.columns else []),
-                *(
-                    [evaluation_timestamp_column]
-                    if evaluation_timestamp_column
-                    and evaluation_timestamp_column in validation.columns
-                    else []
-                ),
+                entity_column,
+                evaluation_timestamp_column,
+                label_available_timestamp_column,
                 target_column,
             ],
         ].copy()
@@ -394,13 +425,15 @@ class MLflowLocalRegistryTrainer:
         predictions["model_version"] = version_number
         predictions["release_id"] = release.release_id
         predictions.to_parquet(output / "validation_predictions.parquet", index=False)
+        # Only complete candidates have a serialized manifest.
+        release_path = release.write_json(output / "model_release_manifest.json")
         return TrainedModelResult(
             release_manifest=release,
             release_manifest_path=release_path,
             predictions=predictions,
         )
 
-    def load_registered_model(self, *, alias_or_version: str = "candidate") -> Any:
+    def load_registered_model(self, *, alias_or_version: str) -> Any:
         """Load a model by immutable version or explicit registry alias."""
         import mlflow.pyfunc
 

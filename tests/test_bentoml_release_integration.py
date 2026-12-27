@@ -31,6 +31,7 @@ def _table() -> pd.DataFrame:
             {
                 "AlertID": index + 1,
                 "evaluation_timestamp": start + timedelta(hours=index),
+                "label_available_timestamp": start + timedelta(hours=index + 2),
                 "transaction_count": count,
                 "absolute_transaction_amount_flow": abs(flow) * count,
                 "interarrival_time_mean_seconds": interarrival_mean,
@@ -62,7 +63,7 @@ def test_mlflow_release_imports_and_scores_through_bentoml(
         feature_schema_version="temporal_feature_schema_v3_1",
         feature_service_name="aml_temporal_detection_service_v3_1",
         output_directory=tmp_path / "release",
-        promote_to_champion=True,
+        label_maturity_cutoff=datetime(2025, 2, 1, tzinfo=timezone.utc),
     )
 
     adapter = BentoModelReleaseAdapter(model_name="synthaml_bento_handoff_test")
@@ -78,7 +79,9 @@ def test_mlflow_release_imports_and_scores_through_bentoml(
     ]
     bento_probability = adapter.predict_probability(loaded, sample)
     mlflow_probability = np.asarray(
-        trainer.load_registered_model(alias_or_version="champion").predict(sample)
+        trainer.load_registered_model(
+            alias_or_version=str(result.release_manifest.model_version)
+        ).predict(sample)
     )
     if mlflow_probability.ndim == 2:
         mlflow_probability = mlflow_probability[:, 1]
@@ -94,3 +97,17 @@ def test_mlflow_release_imports_and_scores_through_bentoml(
     assert 0.0 <= trace.fraud_probability <= 1.0
     assert trace.decision == (trace.fraud_probability >= trace.decision_threshold)
     assert trace.release_id == result.release_manifest.release_id
+
+
+@pytest.mark.parametrize(
+    "value", [float("nan"), float("inf"), float("-inf"), None, True, 1.1, -1, "0.8"]
+)
+def test_invalid_binary_runtime_output_is_refused(value):
+    class InvalidModel:
+        def predict(self, _):
+            return [value]
+
+    with pytest.raises(ValueError):
+        BentoModelReleaseAdapter.predict_probability(
+            InvalidModel(), pd.DataFrame({"a": [1.0]})
+        )

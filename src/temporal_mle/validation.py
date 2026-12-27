@@ -25,6 +25,7 @@ from .contracts import (
     BatchValidationReportContract,
     ValidationCheckResultContract,
     ValidationDisposition,
+    utc_naive,
 )
 
 
@@ -178,12 +179,20 @@ class PolarsBatchContractValidator:
         metrics = (
             frame.select(
                 pl.len().alias("row_count"),
-                pl.col(entity_column).n_unique().alias("unique_entity_count"),
+                pl.col(entity_column)
+                .drop_nulls()
+                .n_unique()
+                .alias("unique_entity_count"),
                 (pl.col("segment_start_timestamp") <= pl.col("event_anchor_timestamp"))
+                .fill_null(False)
                 .all()
                 .alias("ordered_segments"),
-                (pl.col("transaction_count") >= 1).all().alias("positive_counts"),
+                (pl.col("transaction_count") >= 1)
+                .fill_null(False)
+                .all()
+                .alias("positive_counts"),
                 (pl.col("observed_channel_count") >= 1)
+                .fill_null(False)
                 .all()
                 .alias("positive_channel_counts"),
             )
@@ -257,12 +266,16 @@ class PolarsBatchContractValidator:
         metrics = (
             frame.select(
                 pl.len().alias("row_count"),
-                pl.col(entity_column).n_unique().alias("unique_entity_count"),
+                pl.col(entity_column)
+                .drop_nulls()
+                .n_unique()
+                .alias("unique_entity_count"),
                 pl.col("label_available_timestamp")
                 .null_count()
                 .alias("null_availability_count"),
                 pl.col("label_value")
                 .is_in(["Reported", "Dismissed"])
+                .fill_null(False)
                 .all()
                 .alias("valid_outcome_vocabulary"),
             )
@@ -340,7 +353,10 @@ class PolarsBatchContractValidator:
             )
         expressions = [
             pl.len().alias("row_count"),
-            pl.col(sample_id_column).n_unique().alias("unique_sample_count"),
+            pl.col(sample_id_column)
+            .drop_nulls()
+            .n_unique()
+            .alias("unique_sample_count"),
             pl.col(entity_column).null_count().alias("null_entity_count"),
             pl.col(evaluation_timestamp_column)
             .null_count()
@@ -461,6 +477,9 @@ class PolarsBatchContractValidator:
             frame.select(
                 pl.len().alias("row_count"),
                 pl.col("prediction_id").n_unique().alias("unique_prediction_count"),
+                pl.all_horizontal(pl.col(required).is_not_null())
+                .all()
+                .alias("complete_prediction"),
                 pl.col("fraud_probability")
                 .is_between(0.0, 1.0, closed="both")
                 .all()
@@ -484,6 +503,12 @@ class PolarsBatchContractValidator:
         )
         checks.extend(
             [
+                self._check(
+                    "prediction_inputs_present",
+                    bool(metrics["complete_prediction"]),
+                    "required prediction fields are non-null",
+                    metrics["complete_prediction"],
+                ),
                 self._check(
                     "prediction_id_unique",
                     metrics["row_count"] == metrics["unique_prediction_count"],
@@ -558,8 +583,9 @@ class PolarsBatchContractValidator:
                 pl.col(label_column).null_count().alias("null_label_count"),
                 (
                     pl.col(label_available_timestamp_column)
-                    <= pl.lit(training_cutoff_timestamp)
+                    <= pl.lit(utc_naive(training_cutoff_timestamp))
                 )
+                .fill_null(False)
                 .all()
                 .alias("all_labels_matured"),
             )

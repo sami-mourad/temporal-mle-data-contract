@@ -12,6 +12,19 @@ from datetime import datetime
 
 import polars as pl
 
+from .contracts import utc_naive
+
+# Metadata joined offline must not shadow the label-event source or reveal a
+# simulated review duration (which itself depends on the final outcome).
+_SUPERVISION_FIELDS = (
+    "label_value",
+    "visible_label_value",
+    "final_outcome",
+    "label_available_timestamp",
+    "simulated_review_delay_days",
+    "supervision_state",
+)
+
 
 class HistoricalStreamReplaySimulator:
     """Create deterministic incoming-event chunks from a historical table."""
@@ -74,7 +87,7 @@ class HistoricalStreamReplaySimulator:
         warmup: str = "30d",
     ) -> pl.LazyFrame:
         """Create feature-evaluation points ending exactly at the event anchor."""
-        metadata = self.segment_metadata
+        metadata = self.segment_metadata.drop(*_SUPERVISION_FIELDS, strict=False)
         required = {
             self.entity_column,
             "segment_start_timestamp",
@@ -83,14 +96,21 @@ class HistoricalStreamReplaySimulator:
         missing = required - set(metadata.collect_schema().names())
         if missing:
             raise ValueError(f"missing columns: {sorted(missing)}")
+        start = pl.col("segment_start_timestamp").dt.offset_by(f"+{warmup}")
+        anchor = pl.col(self.event_anchor_timestamp_column)
+        # Exclude the right edge from the regular grid, then append it once.
+        # Segments shorter than the declared warmup remain unsupported.
         return (
-            metadata.with_columns(
+            metadata.filter(start <= anchor)
+            .with_columns(
                 pl.datetime_ranges(
-                    pl.col("segment_start_timestamp").dt.offset_by(f"+{warmup}"),
-                    pl.col(self.event_anchor_timestamp_column),
+                    start,
+                    anchor,
                     interval=every,
-                    closed="both",
-                ).alias("evaluation_timestamp")
+                    closed="left",
+                )
+                .list.concat(anchor)
+                .alias("evaluation_timestamp")
             )
             .explode("evaluation_timestamp", empty_as_null=True)
             .filter(pl.col("evaluation_timestamp").is_not_null())
@@ -98,7 +118,7 @@ class HistoricalStreamReplaySimulator:
                 pl.concat_str(
                     [
                         pl.col(self.entity_column).cast(pl.String),
-                        pl.col("evaluation_timestamp").dt.strftime("%Y%m%dT%H%M%S"),
+                        pl.col("evaluation_timestamp").dt.strftime("%Y%m%dT%H%M%S%.f"),
                     ],
                     separator="::",
                 ).alias("sample_id")
@@ -132,19 +152,26 @@ class DelayedSupervisionReplayBuilder:
         label is visible only when its availability timestamp is no later than
         that clock.
         """
-        joined = evaluation_schedule.join(
-            label_events,
+        joined = evaluation_schedule.drop(*_SUPERVISION_FIELDS, strict=False).join(
+            label_events.select(
+                self.entity_column, "label_available_timestamp", "label_value"
+            ),
             on=self.entity_column,
             how="left",
             validate="m:1",
         )
         visibility_clock = (
-            pl.lit(replay_clock_timestamp)
+            pl.lit(utc_naive(replay_clock_timestamp))
             if replay_clock_timestamp is not None
             else pl.col(self.evaluation_timestamp_column)
         )
-        is_observed = pl.col("label_available_timestamp") <= visibility_clock
+        is_observed = (
+            pl.col("label_available_timestamp") <= visibility_clock
+        ) & pl.col("label_value").is_not_null()
         return joined.with_columns(
+            pl.when(is_observed)
+            .then(pl.col("label_available_timestamp"))
+            .alias("label_available_timestamp"),
             pl.when(is_observed)
             .then(pl.lit("observed"))
             .otherwise(pl.lit("pending"))
@@ -153,7 +180,7 @@ class DelayedSupervisionReplayBuilder:
             .then(pl.col("label_value"))
             .otherwise(pl.lit(None, dtype=pl.String))
             .alias("visible_label_value"),
-        )
+        ).drop("label_value")
 
     def matured_training_examples(
         self,
@@ -163,20 +190,24 @@ class DelayedSupervisionReplayBuilder:
         training_cutoff_timestamp: datetime,
     ) -> pl.LazyFrame:
         """Join stored prediction-time features to labels matured by a cutoff."""
+        cutoff = pl.lit(utc_naive(training_cutoff_timestamp))
         return (
-            feature_snapshots.join(
-                label_events,
+            feature_snapshots.drop(*_SUPERVISION_FIELDS, strict=False)
+            .join(
+                label_events.select(
+                    self.entity_column, "label_available_timestamp", "label_value"
+                ),
                 on=self.entity_column,
                 how="inner",
                 validate="m:1",
             )
             .filter(
-                pl.col("label_available_timestamp") <= pl.lit(training_cutoff_timestamp)
+                (pl.col("label_available_timestamp") <= cutoff)
+                & (pl.col(self.evaluation_timestamp_column) <= cutoff)
+                & pl.col("label_value").is_not_null()
             )
             .with_columns(
                 pl.lit("observed").alias("supervision_state"),
-                pl.lit(training_cutoff_timestamp).alias(
-                    "training_assembly_cutoff_timestamp"
-                ),
+                cutoff.alias("training_assembly_cutoff_timestamp"),
             )
         )

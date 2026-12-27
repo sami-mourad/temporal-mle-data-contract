@@ -1,14 +1,72 @@
 # Temporal MLE Data Contract
 
+Companion versions · [batchscope v0.1.0](https://github.com/sami-mourad/batchscope/tree/v0.1.0) · [mle-platform-lifelong v0.2.0](https://github.com/sami-mourad/mle-platform-lifelong/tree/v0.2.0)
+
 [![CI](https://github.com/sami-mourad/temporal-mle-data-contract/actions/workflows/ci.yml/badge.svg)](https://github.com/sami-mourad/temporal-mle-data-contract/actions/workflows/ci.yml)
 
 **A release-oriented temporal feature subsystem for event-anchored transaction data, delayed supervision, point-in-time training, and Feast offline/online publication.**
 
-Version: **3.1.1**
+Version: **4.0.0**
 
-This repository implements and validates the data and feature boundary of a larger machine-learning platform. It turns SynthAML alert and transaction histories into immutable, point-in-time-correct feature snapshots and proves that the same approved features can be retrieved historically and served online through Feast.
+Temporal reconstructs which facts were available at a decision time. It builds features from eligible events and admits training labels only after their disclosure. It supports SynthAML, signed ratings and other [reference adapters](docs/reference.md).
 
-The project stands on its own as a bounded MLE release while remaining directly consumable by the separate **LifeLong Assets MLE Platform**, which owns orchestration, remote infrastructure, model deployment, observability, and service operations.
+For reproducible measurements, see [full SynthAML partition profiling](docs/partition-profile.md) and the [paper and schema retrieval experiment](docs/edge-ideation.md). The companion [Lifelong stack](https://github.com/sami-mourad/mle-platform-lifelong) runs this checkout’s standalone snapshot through local object storage, scheduling and online feature checks with `make up` from its root. These paths require matching working trees.
+
+## Where the data goes
+
+```mermaid
+flowchart TD
+    A[Events and corrections] --> B[Apply event and availability clocks]
+    B --> C[Features at the decision time]
+    C --> D[Freeze cases at training cutoff]
+    D --> E[Known training outcomes]
+    D --> F[Later evaluation cases and pending labels]
+    E --> G[Training revision]
+    E -->|Optional binary audit| H[BatchScope]
+    H --> I[Temporal checks inclusion and support]
+    G --> J[Lifelong · candidate eligibility]
+    F --> K[Lifelong · paired evaluation]
+    I --> L[Research evidence]
+    M[Paper passages with offsets] --> L
+```
+
+**A new label on an evaluation case can change the comparison while leaving the training set untouched.** The [signed-rating revision](src/temporal_reference/training.py) reports a content digest over case IDs, ordered vectors and known labels under a fixed contract. The cutoff and exact training representation are recorded separately. The [Lifelong platform](https://github.com/sami-mourad/mle-platform-lifelong) owns the release clock and approval policy.
+
+See [OTTO prefixes and action horizons](docs/otto.md) for a real session adapter. [Paper retrieval](docs/evidence-replay.md), the [Ollama comparison](docs/paper-ollama.md) and [blinded passage review](docs/paper_reviewer.md) stay at the evidence layer. No generated answer becomes a feature or training label.
+
+## Inspect one snapshot without installing dependencies
+
+From this checkout on Linux or WSL2, use Python 3.12 or 3.13.
+
+```bash
+PYTHONPATH=src python3 -S -m temporal_reference
+```
+
+The synthetic example admits 32 training cases and freezes 16 later cases, four with pending labels. It prints the training profile, a source-linked feature proposal and a shadow comparison. The entropy feature ties the baseline on this fixture. A proposal cannot move a release.
+
+The [data guide](docs/reference.md) covers JSONL input, the deterministic sampler, the gas drift replay, signed ratings and session prefixes. The standalone reference uses pre-event windows. The existing SynthAML engine uses a completed segment with an inclusive terminal anchor. Both conventions are tested. See [stream integrity](docs/data-integrity.md) for offsets, retries and the optional kernel.
+
+To follow a case through approval, serving, correction and recovery, keep [mle-platform-lifelong](https://github.com/sami-mourad/mle-platform-lifelong) beside this checkout and run
+
+```bash
+(cd ../mle-platform-lifelong && python3 -IS run_loop.py demo)
+```
+
+For the separate SDK exercise, see [candidate training](docs/policy.md). It uses simulated delays, requires a new output directory and leaves live aliases alone. To contribute, add a failing observation-time, revision or support example in `tests/test_temporal_reference*.py` and include the expected as-known rows in the PR. Keep source data and generated evidence out of Git.
+
+## Check a real input independently
+
+The [profile and evidence guide](docs/evidence-replay.md) explains how to reproduce two signed-edge folds against an independent oracle, run the pinned BatchScope audit, and test persistent Qdrant retrieval with exact offsets. The [purchase parity guide](docs/purchase-parity.md) covers a separate SQLite implementation. These checks need no model registry or scheduler. The companion platform's `docs/automatic-replay.md` explains the optional WSL2 service.
+
+## Replay public ratings and measurements
+
+The [directed-rating contract](docs/edges.md) builds seven features from previously disclosed ratings, with explicit simulated feedback latency. It includes a separate, training-only feature study and an optional Qdrant comparison. [Measure sampling and memory](docs/stream-and-cadence.md) on signed pairs and gas readings, or run [PostgreSQL and Redis recovery](docs/live-compaction.md) with disposable local containers.
+
+With Lifelong beside this checkout, use its SDK environment to run both projects together. The full instructions are in Lifelong’s `docs/signed-rating-loop.md`. This command downloads the pinned public archive to Lifelong’s ignored data directory.
+
+```bash
+(cd ../mle-platform-lifelong && python tools/fetch_replay.py snap && python run_real.py demo)
+```
 
 ## Release posture
 
@@ -150,7 +208,7 @@ Feast does not recalculate temporal features and does not own model training or 
 | `TemporalDatasetSplitter` | Half-open feature-time splits with a label-maturity cutoff |
 | `FeastFeatureDefinitions` | Feast entities, data sources, feature views, and feature services |
 | `FeastPointInTimeMaterializer` | Historical retrieval, materialization, push, online retrieval, and parity evidence |
-| `MLflowLocalRegistryTrainer` | Bounded time-ordered training, tracking evidence, registry version, aliases, and release manifest |
+| `MLflowLocalRegistryTrainer` | Bounded time-ordered training, tracking evidence, immutable candidate version, explicit label cutoff and candidate manifest |
 | `BentoModelReleaseAdapter` | Immutable MLflow-version import, Bento model loading, and prediction trace |
 | `DelayedSupervisionMonitoringBuilder` | Pending/mature label separation, drift evidence, and matured-performance reports |
 
@@ -184,15 +242,11 @@ See the [Feature Catalog](docs/FEATURE_CATALOG.md) and [Historical Periodicity W
 
 ## 5. Installation
 
-Supported local reference environment:
-
-- Python 3.13;
-- Poetry 2.x.
+Use the committed `poetry.lock` with Python 3.13 and Poetry 2.x. Update the lock only when intentionally changing dependencies.
 
 ```bash
 poetry env use python3.13
 poetry check
-poetry lock
 poetry sync --all-extras
 poetry run python tools/verify_demo_environment.py --profile all
 ```
@@ -212,7 +266,7 @@ See [Local Testing and Debugging](docs/LOCAL_TESTING_AND_DEBUGGING.md).
 
 ---
 
-## 6. Fastest reproducible release path
+## 6. Reproduce the full feature pipeline
 
 The commands below use a bounded synthetic fixture. They prove contracts and integration behavior; they are not model-quality or scalability benchmarks.
 
@@ -413,7 +467,7 @@ See the [Release Checklist](docs/RELEASE_CHECKLIST.md).
 
 ---
 
-## 11. Relationship to the LifeLong Assets MLE Platform
+## 11. Relationship to the Lifelong MLE platform
 
 This repository owns the independently testable data and feature subsystem.
 
@@ -430,7 +484,7 @@ Repo 1: Temporal MLE Data Contract
 The platform repository owns operational productionization.
 
 ```text
-Repo 2: LifeLong Assets MLE Platform
+Repo 2: Lifelong MLE platform
   ├── orchestration and schedules
   ├── PostgreSQL and Redis topology
   ├── remote MLflow infrastructure

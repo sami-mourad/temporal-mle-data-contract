@@ -33,10 +33,15 @@ jobs:
           cache: pip
           cache-dependency-path: poetry.lock
 
+      - name: Check standalone data contract before installing dependencies
+        run: |
+          PYTHONPATH=src python -S -m temporal_reference
+          PYTHONPATH=src python -S -m unittest discover -s tests -p 'test_temporal_reference*.py'
+
       - name: Install Poetry
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install "poetry==2.3.2"
+          python -m pip install "poetry==2.3.2" "pre-commit==4.6.1"
 
       - name: Install project and extras
         run: |
@@ -46,10 +51,26 @@ jobs:
       - name: Validate package metadata
         run: poetry check
 
+      - name: Check local hooks and type contracts
+        run: |
+          poetry run pre-commit run --all-files
+          poetry run mypy src tools/profile_synthaml.py
+
+      - name: Test SDKs in separate Python processes
+        env:
+          MLFLOW_DISABLE_TELEMETRY: "true"
+          BENTOML_DO_NOT_TRACK: "true"
+          FEAST_USAGE: "False"
+        run: |
+          for module in feast_offline_online_parity mlflow_registry_integration bentoml_release_integration evidently_delayed_monitoring
+          do
+            poetry run python -m pytest -q "tests/test_${module}.py"
+          done
+
       - name: Run test suite
         run: |
           mkdir -p test-results
-          poetry run pytest tests -vv -rs \
+          RUN_FULL_DEMO_TEST=1 poetry run pytest tests -vv -rs \
             --junitxml=test-results/pytest.xml
 
       - name: Upload test evidence

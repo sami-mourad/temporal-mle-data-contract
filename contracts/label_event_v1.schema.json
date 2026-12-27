@@ -32,6 +32,7 @@
           "type": "integer"
         },
         {
+          "minLength": 1,
           "type": "string"
         }
       ],

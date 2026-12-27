@@ -4,40 +4,33 @@ from __future__ import annotations
 
 import ast
 import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FORBIDDEN_PARTS = {"__pycache__", ".pytest_cache", ".ipynb_checkpoints"}
+sys.path.insert(0, str(ROOT / "tools"))
+from release_sources import release_sources  # noqa: E402
+
 FORBIDDEN_FILES = {"pyproject-prev.toml"}
 
 
 def main() -> None:
     issues: list[str] = []
-    for path in ROOT.rglob("*"):
-        if ".venv" in path.parts:
-            continue
+    for path in release_sources(ROOT):
         rel = path.relative_to(ROOT)
-        if any(part in FORBIDDEN_PARTS for part in rel.parts):
-            issues.append(f"runtime artifact: {rel}")
-        if (
-            path.name in FORBIDDEN_FILES
-            or path.suffix == ".pyc"
-            or "obsolete" in path.name.lower()
-        ):
+        if path.name in FORBIDDEN_FILES or "obsolete" in path.name.lower():
             issues.append(f"forbidden file: {rel}")
-        if path.is_file() and path.suffix == ".py":
+        if path.suffix == ".py":
             try:
-                # print('try')
-                # print(path.read_text())
                 ast.parse(path.read_text(), filename=str(rel))
             except SyntaxError as error:
                 issues.append(f"syntax error {rel}: {error}")
-        if path.is_file() and path.suffix == ".ipynb":
+        if path.suffix == ".ipynb":
             try:
                 notebook = json.loads(path.read_text())
                 if notebook.get("nbformat") != 4:
                     issues.append(f"unexpected notebook format: {rel}")
-            except Exception as error:
+            except (ValueError, OSError, AttributeError) as error:
                 issues.append(f"invalid notebook {rel}: {error}")
     if issues:
         raise SystemExit("\n".join(issues))

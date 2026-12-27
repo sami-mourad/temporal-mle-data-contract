@@ -2,8 +2,8 @@
 
 Cold-start model evaluation splits by event time, ordinarily at quarter
 boundaries for SynthAML.  A row is eligible for supervised training only after
-its label has matured; the splitter therefore offers an optional availability
-cutoff in addition to event-time boundaries.
+its label has matured by the training boundary. An optional earlier assembly
+cutoff can narrow eligibility but a later cutoff cannot widen it.
 """
 
 from __future__ import annotations
@@ -11,6 +11,30 @@ from __future__ import annotations
 from datetime import date, datetime
 
 import polars as pl
+
+from .contracts import utc_naive
+
+
+def _boundary(value: date | datetime) -> datetime:
+    if isinstance(value, datetime):
+        return utc_naive(value)
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time())
+    raise ValueError("expected a date or datetime boundary")
+
+
+def _clock_column(frame: pl.LazyFrame, name: str) -> pl.Expr:
+    schema = frame.collect_schema()
+    if name not in schema or schema[name].base_type() not in (
+        pl.Date,
+        pl.Datetime,
+        pl.Null,
+    ):
+        raise ValueError(f"expected a temporal column: {name}")
+    dtype = schema[name]
+    if isinstance(dtype, pl.Datetime) and dtype.time_zone:
+        return pl.col(name).dt.convert_time_zone("UTC").dt.replace_time_zone(None)
+    return pl.col(name)
 
 
 class TemporalDatasetSplitter:
@@ -36,13 +60,16 @@ class TemporalDatasetSplitter:
         training_assembly_timestamp: datetime,
     ) -> pl.LazyFrame:
         """Retain only examples whose labels were available by assembly time."""
-        if self.label_available_timestamp_column not in frame.collect_schema().names():
-            raise ValueError(
-                f"missing label availability column: {self.label_available_timestamp_column}"
-            )
+        schema = frame.collect_schema()
+        for key in (self.label_available_timestamp_column, self.label_column):
+            if key not in schema:
+                raise ValueError(f"missing supervised column: {key}")
         return frame.filter(
-            pl.col(self.label_available_timestamp_column)
-            <= pl.lit(training_assembly_timestamp)
+            (
+                _clock_column(frame, self.label_available_timestamp_column)
+                <= pl.lit(_boundary(training_assembly_timestamp))
+            )
+            & pl.col(self.label_column).is_not_null()
         )
 
     def split(
@@ -53,6 +80,10 @@ class TemporalDatasetSplitter:
         validation_end: date | datetime,
         training_assembly_timestamp: datetime | None = None,
     ) -> dict[str, pl.LazyFrame]:
+        training_end, validation_end = (
+            _boundary(training_end),
+            _boundary(validation_end),
+        )
         if validation_end <= training_end:
             raise ValueError("validation_end must be later than training_end")
         eligible = (
@@ -63,16 +94,15 @@ class TemporalDatasetSplitter:
             if training_assembly_timestamp is not None
             else frame
         )
-        training = eligible.filter(
-            pl.col(self.event_timestamp_column) < pl.lit(training_end)
+        event_time = _clock_column(frame, self.event_timestamp_column)
+        training = self.matured_at(
+            eligible.filter(event_time < pl.lit(training_end)),
+            training_assembly_timestamp=training_end,
         )
         validation = eligible.filter(
-            (pl.col(self.event_timestamp_column) >= pl.lit(training_end))
-            & (pl.col(self.event_timestamp_column) < pl.lit(validation_end))
+            (event_time >= pl.lit(training_end)) & (event_time < pl.lit(validation_end))
         )
-        testing = eligible.filter(
-            pl.col(self.event_timestamp_column) >= pl.lit(validation_end)
-        )
+        testing = eligible.filter(event_time >= pl.lit(validation_end))
         return {"training": training, "validation": validation, "testing": testing}
 
     def audit(self, splits: dict[str, pl.LazyFrame]) -> pl.LazyFrame:
