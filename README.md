@@ -12,6 +12,19 @@ Temporal reconstructs which facts were available at a decision time. It builds f
 
 For reproducible measurements, see [full SynthAML partition profiling](docs/partition-profile.md) and the [paper and schema retrieval experiment](docs/edge-ideation.md). The companion [Lifelong stack](https://github.com/sami-mourad/mle-platform-lifelong) runs this checkout’s standalone snapshot through local object storage, scheduling and online feature checks with `make up` from its root. These paths require matching working trees.
 
+## Which history can a model see?
+
+| Example | Boundary under test |
+| --- | --- |
+| [SynthAML](docs/partition-profile.md) | The last transaction anchors each alert. A separate clock admits the label. Five-minute bins reconciled all 16,232,955 transactions in the data profile. Model fitting is a separate exercise. |
+| [Bitcoin Alpha](docs/edges.md) | Simulated disclosure delays hide pending signs. [BatchScope](docs/evidence-replay.md) can audit the eligible population before Lifelong compares candidates. |
+| [Gas sensor drift](docs/reference.md) | Batch order defines the next evaluation period. A reading from a later batch cannot inform the earlier fit. |
+| [H&M](docs/purchase-parity.md) and [OTTO](docs/otto.md) | Purchase dates support day-level histories. Timestamped sessions support prefix features and separate click, cart and order horizons. |
+
+**Can a paper suggest a useful feature?** The optional [retrieval-augmented generation experiment](docs/edge-ideation.md) pairs three arXiv passages with four training-field descriptions. Local Qwen2.5 0.5B selects a recipe through Ollama’s `/api/generate` endpoint. Temporal recomputes 48,372 windows for the chosen 28- and 112-day outgoing negative rates. [Lifelong tests the proposal on later ratings](https://github.com/sami-mourad/mle-platform-lifelong/blob/v0.2.0/docs/edge-ideation.md). The model receives no holdout scores or row identifiers.
+
+**What if a writer crashes?** [Stream compaction](docs/data-integrity.md) commits events, offsets and the manifest together. Replaying the identical range can recover the existing manifest. Conflicting input forces the writer to recheck the committed offsets.
+
 ## Where the data goes
 
 ```mermaid
